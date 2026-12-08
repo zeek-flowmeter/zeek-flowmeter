@@ -244,9 +244,10 @@ def timing():
 
 def ip_length_zero():
     """Segmentation offload: the client's three 1000-byte data segments have an IP
-    length of 0, over IPv4 and over IPv6. Zeek (with -C) takes the length from the
-    capture. Expected per connection: 3000 payload bytes forward, 200 backward, 3
-    forward PSH flags, and every packet's TCP header."""
+    length of 0, over IPv4 and over IPv6. FlowMeter takes the length from the capture.
+    Zeek (with -C) does the same for IPv4; it rejects the IPv6 segments as truncated, so
+    conn.log leaves them out. Expected in FlowMeter per connection: 3000 payload bytes
+    forward, 200 backward, 3 forward PSH flags, and every packet's TCP header."""
     r = []
     for i, (ip, c, s) in enumerate(((IP, "192.0.2.100", "192.0.2.101"),
                                     (IPv6, "2001:db8::100:1", "2001:db8::100:2"))):
@@ -309,6 +310,57 @@ def out_of_order():
     return r
 
 
+def bad_checksum():
+    """One data packet in each direction has an invalid TCP checksum. Without -C, Zeek
+    rejects them and conn.log does not count them; FlowMeter does, and reports one
+    packet per direction that conn.log leaves out."""
+    cn = Conn(IP, "192.0.2.130", "192.0.2.131", 40130, 80)
+    r = handshake(cn, 0)
+    bad_fwd = cn.pkt(True, "PA", b"q" * 100)
+    bad_fwd[TCP].chksum = 0xBAD
+    bad_bwd = cn.pkt(False, "PA", b"r" * 200)
+    bad_bwd[TCP].chksum = 0xBAD
+    r += [(3000, bad_fwd), (4000, bad_bwd),
+          (5000, cn.pkt(True, "PA", b"q" * 100)), (6000, cn.pkt(False, "PA", b"r" * 200))]
+    r += close(cn, 7000)
+    return r
+
+
+def flip_retransmit():
+    """As in flip.pcap, the capture starts at the server's SYN-ACK to a port that is not
+    a likely server port (9999), but the server sends it three times before the client's
+    ACK makes Zeek flip the roles. Zeek's packet counts in conn.log follow the flip from
+    Zeek 8.0.5 on: 4 forward and 5 backward packets, as in FlowMeter, and none left
+    out."""
+    cn = Conn(IP, "192.0.2.140", "192.0.2.141", 40140, 9999)
+    cn.seq[True] += 1  # the client's SYN was not captured
+    sa = [cn.pkt(False, "SA") for _ in range(3)]
+    for p in sa[1:]:
+        p[TCP].seq = sa[0][TCP].seq  # retransmissions of the first SYN-ACK
+    cn.seq[False] = sa[0][TCP].seq + 1
+    r = [(0, sa[0]), (1000000, sa[1]), (3000000, sa[2]), (3001000, cn.pkt(True, "A")),
+         (3002000, cn.pkt(True, "PA", b"q" * 100)), (3003000, cn.pkt(False, "PA", b"r" * 200))]
+    r += close(cn, 3004000)
+    return r
+
+
+def icmp_cut():
+    """Captured with a 96-byte snaplen: three IPv4 and two IPv6 echo exchanges with
+    1000 data bytes each, so every packet is cut. Zeek analyzes them but conn.log does
+    not count them; FlowMeter counts every packet, with 1000 payload bytes, and reports
+    them all as not in conn.log."""
+    r = []
+    for k in range(3):
+        t = k * 1000000
+        r.append((t, Ether(src=MAC_C, dst=MAC_S) / IP(src="192.0.2.150", dst="192.0.2.151") / ICMP(type=8, id=1, seq=k + 1) / Raw(b"p" * 1000)))
+        r.append((t + 1000, Ether(src=MAC_C, dst=MAC_S) / IP(src="192.0.2.151", dst="192.0.2.150") / ICMP(type=0, id=1, seq=k + 1) / Raw(b"p" * 1000)))
+    for k in range(2):
+        t = 10000000 + k * 1000000
+        r.append((t, Ether(src=MAC_C, dst=MAC_S) / IPv6(src="2001:db8::150:1", dst="2001:db8::150:2") / ICMPv6EchoRequest(id=1, seq=k + 1, data=b"p" * 1000)))
+        r.append((t + 1000, Ether(src=MAC_C, dst=MAC_S) / IPv6(src="2001:db8::150:2", dst="2001:db8::150:1") / ICMPv6EchoReply(id=1, seq=k + 1, data=b"p" * 1000)))
+    return r
+
+
 TRACES = {
     "ecn-handshake.pcap": (ecn_handshake, 65535),
     "ipv6-ext-headers.pcap": (ipv6_ext_headers, 65535),
@@ -323,6 +375,9 @@ TRACES = {
     "tcp-header-bad.pcap": (tcp_header_bad, 65535),
     "same-host-icmp.pcap": (same_host_icmp, 65535),
     "out-of-order.pcap": (out_of_order, 65535),
+    "bad-checksum.pcap": (bad_checksum, 65535),
+    "flip-retransmit.pcap": (flip_retransmit, 65535),
+    "icmp-cut.pcap": (icmp_cut, 96),
 }
 
 

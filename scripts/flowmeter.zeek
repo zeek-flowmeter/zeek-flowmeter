@@ -84,6 +84,12 @@ export {
         bwd_init_window_size: count &log;
         fwd_last_window_size: count &log;
         bwd_last_window_size: count &log;
+        ## Forward packets that conn.log's orig_pkts leaves out, such as packets
+        ## Zeek's analysis rejected (see the README's Packets section; unset if
+        ## Zeek does not count packets).
+        fwd_pkts_not_in_conn: count &log &optional;
+        ## Backward packets that conn.log's resp_pkts leaves out.
+        bwd_pkts_not_in_conn: count &log &optional;
     };
 }
 
@@ -353,8 +359,9 @@ function ip_header_offset(pkt: pcap_packet, p: pkt_hdr, ip_len: count): int {
 }
 
 # The length of a packet's IP datagram when its IP header gives 0, as captures on a
-# host with TCP segmentation offload show large segments: as Zeek does, the captured
-# bytes from the IP header on. 0 if the IP header is not found.
+# host with TCP segmentation offload show large segments: the captured bytes from the
+# IP header on, as Zeek does for IPv4 (Zeek rejects such IPv6 TCP segments). 0 if the
+# IP header is not found.
 function frame_ip_len(p: pkt_hdr): count {
     local pkt = get_current_packet();
     local off = ip_header_offset(pkt, p, 0);
@@ -683,6 +690,14 @@ event connection_state_remove(c: connection) {
         $active=statistics(s$active), $idle=statistics(s$idle),
         $fwd_init_window_size=fwd$init_window, $bwd_init_window_size=bwd$init_window,
         $fwd_last_window_size=fwd$last_window, $bwd_last_window_size=bwd$last_window);
+
+    # FlowMeter counts every packet Zeek assigns to the connection; conn.log's counts
+    # (from Zeek's ConnSize analyzer) leave some out, such as the packets Zeek's
+    # analysis rejected
+    if ( c$orig?$num_pkts )
+        rec$fwd_pkts_not_in_conn = fwd$pkts > c$orig$num_pkts ? fwd$pkts - c$orig$num_pkts : 0;
+    if ( c$resp?$num_pkts )
+        rec$bwd_pkts_not_in_conn = bwd$pkts > c$resp$num_pkts ? bwd$pkts - c$resp$num_pkts : 0;
 
     Log::write(FlowMeter::LOG, rec);
 }

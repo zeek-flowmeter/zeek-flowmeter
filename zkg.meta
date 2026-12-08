@@ -8,5 +8,5 @@ tags = flow, features, cicflowmeter, statistics, machine learning, traffic class
 script_dir = scripts
 aliases = flowmeter
 depends =
-	zeek >=8.0.0
+	zeek >=8.0.5
 test_command = cd testing && btest -d -j

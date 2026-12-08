@@ -8,7 +8,7 @@ Zeek identifies the flows, so FlowMeter covers everything Zeek tracks: IPv4 and 
 
 ## Install
 
-FlowMeter needs Zeek 8.0 or later; it is tested with Zeek 8.0 and 9.0.
+FlowMeter needs Zeek 8.0.5 or later; it is tested with Zeek 8.0 and 9.0. Earlier 8.0 releases miscount `conn.log`'s packets when Zeek flips a TCP connection's originator and responder, and `fwd_pkts_not_in_conn` and `bwd_pkts_not_in_conn` with them.
 
 ### Zeek package manager
 
@@ -69,7 +69,13 @@ A flow is a connection as Zeek tracks it, and `flowmeter.log` has one row per co
 
 ### Packets
 
-FlowMeter counts every packet Zeek assigns to a connection. That includes packets that Zeek's protocol analysis then rejects and `conn.log` leaves out: packets with invalid checksums when Zeek checks them (without `-C`), and packets with malformed headers, such as a TCP data offset below 5. Packets Zeek drops before assigning them to a connection are in neither log: packets cut short inside their TCP header, cut packets inside IP-in-IP tunnels, and, without `-C`, IPv4 packets with a length of 0.
+FlowMeter counts every packet Zeek assigns to a connection. `conn.log`'s packet counts (`orig_pkts` and `resp_pkts`) leave some of them out:
+
+- packets that Zeek's protocol analysis rejects: packets with invalid checksums when Zeek checks them (without `-C`), and packets with malformed headers, such as a TCP data offset below 5, TCP options that the capture cut short, or a TCP segment over IPv6 with a payload length of 0;
+- ICMP packets that the capture cut short;
+- the packets after Zeek stops analyzing a connection, as it does for GridFTP data channels.
+
+`fwd_pkts_not_in_conn` and `bwd_pkts_not_in_conn` count them per direction, so `fwd_pkts_tot` minus `fwd_pkts_not_in_conn` equals `conn.log`'s `orig_pkts`, and likewise backward. Packets Zeek drops before assigning them to a connection are in neither log: packets cut short inside the first 20 bytes of their TCP header, cut packets inside IP-in-IP and GRE tunnels, and, without `-C`, IPv4 packets with a length of 0.
 
 ### Directions
 
@@ -77,9 +83,9 @@ Forward is the originator's side and backward the responder's, as in `conn.log`.
 
 ### Headers and payloads
 
-The header size of a packet is its transport header: the TCP header with its options (as its data offset gives it), 8 bytes for UDP and for ICMP, and 0 for other protocols. The payload size is the IP payload without the transport header, where the IP payload excludes the IP header and IPv6 extension headers. A data packet is a packet with a payload size above 0.
+The header size of a packet is its transport header: the TCP header with its options (as its data offset gives it), 8 bytes for UDP and for ICMP, and 0 for other protocols, but no more than the IP payload, which a malformed data offset can exceed. The payload size is the IP payload without the transport header, where the IP payload excludes the IP header and IPv6 extension headers. A data packet is a packet with a payload size above 0.
 
-Both sizes come from the IP and transport headers, so they are right for packets that the capture cut short (a capture with a snaplen): when Zeek does not provide the transport header, it is read from the captured bytes, behind any link-layer header or frame trailer. When the IP header gives a length of 0, as captures on a host with segmentation offload show large segments, the length is taken from the capture, as Zeek does.
+Both sizes come from the IP and transport headers, so they are right for packets that the capture cut short (a capture with a snaplen): when Zeek does not provide the transport header, it is read from the captured bytes, behind any link-layer header or frame trailer. When the IP header gives a length of 0, as captures on a host with segmentation offload show large segments, the length is taken from the capture. Zeek does the same for IPv4 (with `-C`), but rejects such TCP segments over IPv6, so `conn.log` leaves them out (see [Packets](#packets)).
 
 ### Times
 
@@ -154,6 +160,8 @@ A gap of more than `active_timeout` between two packets is an idle period. Each 
 | bwd_init_window_size | TCP window of the first backward packet, as in the header | Yes |
 | fwd_last_window_size | TCP window of the last forward packet, as in the header | No |
 | bwd_last_window_size | TCP window of the last backward packet, as in the header | No |
+| fwd_pkts_not_in_conn | Forward packets that `conn.log`'s `orig_pkts` leaves out, such as packets Zeek's analysis rejected (see [Packets](#packets); unset if Zeek does not count packets) | No |
+| bwd_pkts_not_in_conn | Backward packets that `conn.log`'s `resp_pkts` leaves out | No |
 
 ## Performance
 
