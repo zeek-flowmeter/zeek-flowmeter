@@ -1,3 +1,7 @@
+##! FlowMeter: flow features for every connection Zeek tracks (packet counts and
+##! sizes, inter-arrival times, TCP flags, subflows, bulk transmissions, active and
+##! idle periods), written to flowmeter.log with one row per conn.log row, keyed by uid.
+
 module FlowMeter;
 
 export {
@@ -81,328 +85,189 @@ export {
     };
 }
 
-# double table to map the uid and fwd/bwd to the count holding the packet count for that uid and direction
-global packet_count: table[string] of table[string] of count;
-# double table to map the uid and the flag name to the count holding the count of that flag type for that uid
-global flag_count: table[string] of table[string] of count;
-# double table to map the uid and the direction combined with the operation to the count holding the header size info for that uid
-global header_count: table[string] of table[string] of count;
-# double table to map the uid and the direction combined with the operation to the count holding the header size info for that uid
-global data_packet_count: table[string] of table[string] of count;
-# double table to map the uid and the fwd/bwd to the vector holding the different payload sizes for that uid and direction
-global payload_vector: table[string] of table[string] of vector of count;
-# double table to map the uid and the fwd/bwd to the vector holding the time of the previous packet
-global last_packet_time: table[string] of table[string] of time;
-# table to map uid to the number of subflows for that uid
-global num_subflows: table[string] of count;
-# table to map uid to the bool showing if are currently in a new active phase
-global new_active_phase: table[string] of bool;
-# table to map uid to a vector containing the length of all active phases
-global active_vector: table[string] of vector of double;
-# table to map uid to a vector containing all idle phases
-global idle_vector: table[string] of vector of double;
-# double table to map the uid and the fwd/bwd/flow to the vector of IAT of the packets for that uid and direction
-global iat_vector: table[string] of table[string] of vector of double;
-# double table to map the uid and the fwd/bwd to the number of bulk packets for that uid and direction
-global bulk_counter:table[string] of table[string] of count;
-# double table to map the uid and the fwd/bwd to the number of bulk bytes for that uid and direction
-global bulk_bytes: table[string] of table[string] of count;
-# double table to map the uid and the fwd/bwd to the number of bulk packets for that uid and direction
-global bulk_packets: table[string] of table[string] of count;
-# double table to map the uid and the fwd/bwd to the duration of bulk transmissions for that uid and direction
-global bulk_time: table[string] of table[string] of double;
-# table to map the uid to a bool which keeps track if the previous packet was in the fwd direction
-global previous_was_fwd: table[string] of bool;
-# double table to map the uid and fwd/bwd to the size of the first and last  window size seen for that uid and direction
-global window_size: table[string] of table[string] of count;
+# TCP flag bits
+const FIN = 1;
+const SYN = 2;
+const RST = 4;
+const PSH = 8;
+const ACK = 16;
+const URG = 32;
+const ECE = 64;
+const CWR = 128;
 
-
-
-# definition of the bitmasks for testing if a flag is set
-const  FIN=1;
-const  SYN=2;
-const  RST=4;
-const  PSH=8;
-const  ACK=16;
-const  URG=32;
-const  ECE=64;
-const  CWR=128;
-
-# struct to hold the calculation from the IAT, using a record as this allows to test for the existence of the value
-type inter_arrival_time: record {
-    fwd: interval &optional;
-    bwd: interval &optional;
-    flow: interval &optional;
+# Statistics of a series of values, updated value by value so that no series is
+# kept in memory: count, sum, minimum, maximum, and mean and sum of squared
+# deviations (Welford's method) for the standard deviation.
+type Running: record {
+    n: count;
+    tot: double;
+    min: double;
+    max: double;
+    mean: double;
+    m2: double;
 };
 
-# function to calculate the inter arrival times
-# warning: this function relies on the timestamps stored in last_packet_time to get the time of the previous packets,
-#          so don't update them before calling this function and this function does NOT update them so this has to be
-#          done separately!
-# uid: the id string of the current flow
-# returns: return an inter_arrival_time record where fwd is the IAT of the current packet and the last fwd packet,
-#          bwd is the IAT of the last bwd packet and the current packet and flow is the IAT of the last packet and this packet.
-function calculate_iat(uid: string): FlowMeter::inter_arrival_time {
-    local iat = FlowMeter::inter_arrival_time();
-
-    # check if previously already a fwd packet has been seen, if yes calcualte the IAT between this packet and the last fwd packet
-    if("fwd" in last_packet_time[uid]){
-        iat$fwd = network_time() - last_packet_time[uid]["fwd"];
-    }
-
-    # check if previously already a bwd packet has been seen, if yes calcualte the IAT between this packet and the last bwd packet
-    if ( "bwd" in  last_packet_time[uid]){
-        iat$bwd = network_time() - last_packet_time[uid]["bwd"];
-    }
-
-    # if an IAT for both direction exist keep the smaller one as flow IAT, else keep which ever exists
-    if (iat?$fwd && iat?$bwd){
-        iat$flow = iat$fwd > iat$bwd ? iat$bwd : iat$fwd;
-    }
-    else if( iat?$fwd){
-        iat$flow=iat$fwd;
-    }
-    else if( iat?$bwd){
-        iat$flow=iat$bwd;
-    }
-
-    return iat;
+function new_running(): Running {
+    return Running($n=0, $tot=0.0, $min=0.0, $max=0.0, $mean=0.0, $m2=0.0);
 }
 
-# function to check if the passed flag is set
-# flag: bitmask of the flag to check
-# p:    the packet headers (pkt_hdr object)
-# returns: True if the flag is set False otherwise
-function is_flag_set( p:pkt_hdr, flag: count ): bool{
-    return ( p$tcp$flags & flag >0);
+function add_value(r: Running, x: double) {
+    if ( r$n == 0 ) {
+        r$min = x;
+        r$max = x;
+    }
+    else {
+        if ( x < r$min )
+            r$min = x;
+        if ( x > r$max )
+            r$max = x;
+    }
+    ++r$n;
+    r$tot += x;
+    local d = x - r$mean;
+    r$mean += d / r$n;
+    r$m2 += d * (x - r$mean);
 }
 
-# function to perform the statistical analysis of a vector of counts
-# vec: vector containing counts which should be analysed
-# returns: FlowMeter::statistics_info containing the measures if the vector has length 0 all values will be 0
-function generate_stats_count(vec: vector of count): FlowMeter::statistics_info{
-    local stat = FlowMeter::statistics_info($min=0, $max=0, $tot=0, $avg=0, $std=0);
-    # get the length of the vector
-    local len = |vec|;
+# min, max, total, mean and sample standard deviation (n - 1); all 0 for an empty
+# series, and a standard deviation of 0 for a single value
+function statistics(r: Running): FlowMeter::statistics_info {
+    if ( r$n == 0 )
+        return FlowMeter::statistics_info($min=0.0, $max=0.0, $tot=0.0, $avg=0.0, $std=0.0);
 
-    # if the vector is empty return the 0 statistics
-    if( len == 0){
-        return stat;
-    }
-
-    # initialize the min value with the first entry, otherwise it would be stuck at 0
-    stat$min=vec[0];
-
-    # loop over the vector and get the sum, max and min of the vector
-    for (p in vec){
-        stat$tot += vec[p];
-        if (vec[p] < stat$min){
-            stat$min = vec[p];
-        }
-        if (vec[p] > stat$max){
-            stat$max = vec[p];
-        }
-    }
-
-    # calculate the mean
-    stat$avg = stat$tot / len;
-
-    # if the len is 1 the standard deviation can not be calculated return with it set to 0
-    if( len ==1){
-        return stat;
-    }
-
-    # calculate the std dev
-    local div_from_mean: double;
-    for (p in vec){
-        div_from_mean=vec[p]-stat$avg;
-        stat$std += div_from_mean * div_from_mean;
-    }
-    stat$std = stat$std/(len-1);
-    stat$std = sqrt(stat$std);
-
-    return stat;
+    return FlowMeter::statistics_info($min=r$min, $max=r$max, $tot=r$tot, $avg=r$tot / r$n,
+                                      $std=r$n > 1 ? sqrt(r$m2 / (r$n - 1)) : 0.0);
 }
 
-# function to perform the statistical analysis of a vector of doubles
-# vec: vector containing doubles which should be analysed
-# returns: FlowMeter::statistics_info containing the measures if the vector has length 0 all values will be 0
-function generate_stats_double(vec: vector of double): FlowMeter::statistics_info{
-    local stat = FlowMeter::statistics_info($min=0, $max=0, $tot=0, $avg=0, $std=0);
-    # get the length of the vector
-    local len = |vec|;
+# The state of one direction of a connection.
+type Direction: record {
+    pkts: count;
+    data_pkts: count;
+    header_tot: count;
+    header_min: count;
+    header_max: count;
+    psh: count;
+    urg: count;
+    init_window: count;
+    last_window: count;
+    # payload bytes per packet
+    payload: Running;
+    # inter-arrival times in this direction, in microseconds
+    iat: Running;
+    # time of the last packet in this direction
+    last_time: time &optional;
+    # the possible bulk transmission in progress: packets, bytes, duration in seconds
+    run_pkts: count;
+    run_bytes: count;
+    run_time: double;
+    # the bulk transmissions so far: number, packets, bytes, duration in seconds
+    bulk_count: count;
+    bulk_pkts: count;
+    bulk_bytes: count;
+    bulk_time: double;
+};
 
-    # if the vector is empty return the 0 statistics
-    if( len == 0){
-        return stat;
-    }
-
-    # initialize the min value with the first entry, otherwise it would be stuck at 0
-    stat$min=vec[0];
-
-    # loop over the vector and get the sum, max and min of the vector
-    for (p in vec){
-        stat$tot += vec[p];
-        if (vec[p] < stat$min){
-            stat$min = vec[p];
-        }
-        if (vec[p] > stat$max){
-            stat$max = vec[p];
-        }
-    }
-
-    # calculate the mean
-    stat$avg = stat$tot / len;
-
-    # if the len is 1 the standard deviation can not be calculated return with it set to 0
-    if( len ==1){
-        return stat;
-    }
-
-    # calculate the std dev
-    local div_from_mean: double;
-    for (p in vec){
-        div_from_mean=vec[p]-stat$avg;
-        stat$std += div_from_mean * div_from_mean;
-    }
-    stat$std = stat$std/(len-1);
-    stat$std=sqrt(stat$std);
-
-    return stat;
+function new_direction(): Direction {
+    return Direction($pkts=0, $data_pkts=0, $header_tot=0, $header_min=0, $header_max=0,
+                     $psh=0, $urg=0, $init_window=0, $last_window=0,
+                     $payload=new_running(), $iat=new_running(),
+                     $run_pkts=0, $run_bytes=0, $run_time=0.0,
+                     $bulk_count=0, $bulk_pkts=0, $bulk_bytes=0, $bulk_time=0.0);
 }
 
-# at the startup of zeek create the Log stream
+# The state of a connection, kept on the connection record while it lives.
+type State: record {
+    fwd: Direction;
+    bwd: Direction;
+    # payload bytes per packet, both directions
+    payload: Running;
+    # inter-arrival times between packets of either direction, in microseconds
+    iat: Running;
+    fin: count;
+    syn: count;
+    rst: count;
+    ack: count;
+    ece: count;
+    cwr: count;
+    subflows: count;
+    # active periods and idle periods, in microseconds
+    active: Running;
+    idle: Running;
+    # the active period in progress, in microseconds
+    active_now: double;
+    in_active: bool;
+    # the next inter-arrival time below active_timeout starts a new active period
+    new_active_phase: bool;
+    # the direction of the last data packet
+    previous_was_fwd: bool;
+};
+
+function new_state(): State {
+    return State($fwd=new_direction(), $bwd=new_direction(), $payload=new_running(), $iat=new_running(),
+                 $fin=0, $syn=0, $rst=0, $ack=0, $ece=0, $cwr=0, $subflows=1,
+                 $active=new_running(), $idle=new_running(), $active_now=0.0, $in_active=F,
+                 $new_active_phase=T, $previous_was_fwd=F);
+}
+
+# If the possible bulk transmission in progress has enough packets, count it.
+function count_bulk(d: Direction) {
+    if ( d$run_pkts >= bulk_min_length ) {
+        ++d$bulk_count;
+        d$bulk_pkts += d$run_pkts;
+        d$bulk_bytes += d$run_bytes;
+        d$bulk_time += d$run_time;
+    }
+}
+
+# Start a possible bulk transmission with this data packet.
+function start_bulk(d: Direction, data_size: count) {
+    d$run_pkts = 1;
+    d$run_bytes = data_size;
+    d$run_time = 0.0;
+}
+
+redef record connection += {
+    flowmeter: FlowMeter::State &optional;
+};
+
 event zeek_init() &priority=5 {
     Log::create_stream(FlowMeter::LOG, [$columns=Features, $path="flowmeter"]);
 }
 
 # update the measures for each new packet
-event new_packet (c: connection, p: pkt_hdr) {
+event new_packet(c: connection, p: pkt_hdr) {
+    if ( ! c?$flowmeter )
+        c$flowmeter = new_state();
 
-    # set bool if this packet is moving in the fwd direction
-    local is_fwd = (p?$ip && p$ip$src == c$id$orig_h || p?$ip6 &&p$ip6$src == c$id$orig_h);
-    # bool is true if this packet is tcp
+    local s = c$flowmeter;
+    local now = network_time();
+
+    local is_fwd = (p?$ip && p$ip$src == c$id$orig_h || p?$ip6 && p$ip6$src == c$id$orig_h);
+    local d = is_fwd ? s$fwd : s$bwd;
     local is_tcp = p?$tcp;
-    # bool is true if this packet is udp
-    local is_udp = p?$udp;
-    # bool is true if this packet is icmp
-    local is_icmp = p?$icmp;
-    # bool is true if this packet is icmp
-    local is_ip6 = p?$ip6;
 
-    # check if the table entries for that uid already exist, if not create them
-    if (!(c$uid in packet_count)){
-       packet_count[c$uid] = table(["fwd"]=0, ["bwd"]=0);
-    }
-    if (!(c$uid in flag_count)){
-        flag_count[c$uid] = table(["FIN"]=0, ["SYN"]=0, ["RST"]=0, ["fwd,PSH"]=0, ["bwd,PSH"]=0, ["ACK"]=0, ["fwd,URG"]=0, ["bwd,URG"]=0, ["ECE"]=0, ["CWR"]=0);
-    }
-    if (!(c$uid in header_count)){
-       header_count[c$uid] = table(["fwd,tot"]=0, ["fwd,min"]=0, ["fwd,max"]=0, ["bwd,tot"]=0, ["bwd,min"]=0, ["bwd,max"]=0);
-    }
-    if (!(c$uid in payload_vector)){
-       payload_vector[c$uid] = table(["fwd"]=vector(), ["bwd"]=vector() );
-    }
-    if (!(c$uid in data_packet_count)){
-       data_packet_count[c$uid] = table(["fwd"]=0, ["bwd"]=0 );
-    }
-    # initialising the table as empty allows to test if a packet in fwd resp bwd direction has already been seen
-    if (!(c$uid in last_packet_time) ){
-       last_packet_time[c$uid] = table();
-    }
-    # initialize the subflow with 1, as the first packet starts the first subflow
-    if (!(c$uid in num_subflows) ){
-       num_subflows[c$uid] = 1;
-    }
-    # start out with an active phase as we have received a package
-    if (!(c$uid in new_active_phase) ){
-       new_active_phase[c$uid] = T;
-    }
-    if (!(c$uid in active_vector) ){
-       active_vector[c$uid] = vector();
-    }
-    if (!(c$uid in idle_vector) ){
-       idle_vector[c$uid] = vector();
-    }
-    if (!(c$uid in iat_vector) ){
-       iat_vector[c$uid] = table(["fwd"]=vector(), ["bwd"]=vector(), ["flow"]=vector());
-    }
-    if (!(c$uid in bulk_counter) ){
-       bulk_counter[c$uid] = table(["fwd"]=0, ["bwd"]=0);
-    }
-    if (!(c$uid in bulk_bytes) ){
-       bulk_bytes[c$uid] = table(["fwd"]=0, ["fwd,tmp"]=0, ["bwd"]=0, ["bwd,tmp"]=0);
-    }
-    # initialize them here with 0 as previously no packet has been seen
-    if (!(c$uid in bulk_packets) ){
-       bulk_packets[c$uid] = table(["fwd"]=0, ["fwd,tmp"]=0, ["bwd"]=0, ["bwd,tmp"]=0);
-    }
-    if (!(c$uid in bulk_time) ){
-       bulk_time[c$uid] = table(["fwd"]=0.0, ["fwd,tmp"]=0.0, ["bwd"]=0.0, ["bwd,tmp"]=0.0);
-    }
-    if (!(c$uid in previous_was_fwd) ){
-       previous_was_fwd[c$uid] = F;
-    }
-    # start with a window size of 0
-    if (!(c$uid in window_size) ){
-       window_size[c$uid] = table(["init,fwd"]=0, ["last,fwd"]=0, ["init,bwd"]=0, ["last,bwd"]=0);
-    }
+    ++d$pkts;
 
-    # if the packet is moving in the fwd direction increase the fwd packet counter
-    if ( is_fwd ){
-        ++packet_count[c$uid]["fwd"];
-    }
-    # otherwise increase the bwd packet counter
-    else {
-        ++packet_count[c$uid]["bwd"];
-    }
-
-    #initialize header size to 0
+    # header size: the transport header (TCP header with options, 8 bytes for UDP and ICMP)
     local header_size = 0;
-    # if it is a tcp packet get the header size from the tcp header
-    if( is_tcp ){
+    if ( is_tcp )
         header_size = p$tcp$hl;
-    }
-    # udp and icmp have a fixed header length of 8
-    if( is_udp || is_icmp){
+    if ( p?$udp || p?$icmp )
         header_size = 8;
-    }
 
-    # if the packet is moving in the fwd direction add the header size to the fwd header counter
-    if( is_fwd ){
-        header_count[c$uid]["fwd,tot"] += header_size;
+    d$header_tot += header_size;
+    if ( d$header_min > header_size || d$header_min == 0 )
+        d$header_min = header_size;
+    if ( d$header_max < header_size )
+        d$header_max = header_size;
 
-        # if the current header size is smaller or if no header has yet been added (size == 0) than the stored min, then update it
-        if(header_count[c$uid]["fwd,min"] > header_size || header_count[c$uid]["fwd,min"]==0){
-            header_count[c$uid]["fwd,min"] = header_size;
-        }
-        # if the current header is larger then the stored max, then update it
-        if(header_count[c$uid]["fwd,max"] < header_size){
-            header_count[c$uid]["fwd,max"] = header_size;
-        }
-    }
-    # otherwise add the current header size to the bwd header counter
-    else{
-        header_count[c$uid]["bwd,tot"] += header_size;
-        # if the current header size is smaller or if no header has yet been added (size == 0) than the stored min, then update it
-        if(header_count[c$uid]["bwd,min"] > header_size || header_count[c$uid]["bwd,min"]==0){
-            header_count[c$uid]["bwd,min"] = header_size;
-        }
-        # if the current header is larger then the stored max, then update it
-        if(header_count[c$uid]["bwd,max"] < header_size){
-            header_count[c$uid]["bwd,max"] = header_size;
-        }
-    }
-
-    # initialize the payload size to 0
+    # payload size: the IP payload without the transport header
     local data_size = 0;
-
-    # if it is an ip6 packet take the payload size of the ip6 packet and subtract the header size of the encapsulated protocol
-    if( is_ip6 ){
+    if ( p?$ip6 ) {
         # the IPv6 payload length also covers any extension headers before the
         # transport header, so subtract those too
         local ext_size = 0;
-        for ( i in p$ip6$exts ){
+        for ( i in p$ip6$exts ) {
             local e = p$ip6$exts[i];
             if ( e?$hopopts )
                 ext_size += (e$hopopts$len + 1) * 8;
@@ -419,367 +284,190 @@ event new_packet (c: connection, p: pkt_hdr) {
         }
         data_size = p$ip6$len - ext_size - header_size;
     }
-    # if it is an ip4 packet take the packet size of the ip4 packet and subtract the ip4 header size and the header size of the encapsulated protocol
-    else{
+    else
         data_size = p$ip$len - p$ip$hl - header_size;
-    }
-    # if the packet is moving in the fwd direction add the data size to the fwd vector
-    if ( is_fwd ){
-        payload_vector[c$uid]["fwd"] += data_size;
-        if(data_size > 0){
-            ++data_packet_count[c$uid]["fwd"];
-        }
-    }
-    # otherwise add it to the bwd vector
-    else {
-        payload_vector[c$uid]["bwd"] += data_size;
-        if(data_size > 0){
-            ++data_packet_count[c$uid]["bwd"];
-        }
+
+    add_value(d$payload, data_size);
+    add_value(s$payload, data_size);
+    if ( data_size > 0 )
+        ++d$data_pkts;
+
+    if ( is_tcp ) {
+        local flags = p$tcp$flags;
+        if ( flags & FIN > 0 )
+            ++s$fin;
+        if ( flags & SYN > 0 )
+            ++s$syn;
+        if ( flags & RST > 0 )
+            ++s$rst;
+        if ( flags & ACK > 0 )
+            ++s$ack;
+        if ( flags & ECE > 0 )
+            ++s$ece;
+        if ( flags & CWR > 0 )
+            ++s$cwr;
+        if ( flags & PSH > 0 )
+            ++d$psh;
+        if ( flags & URG > 0 )
+            ++d$urg;
+        if ( d$pkts == 1 )
+            d$init_window = p$tcp$win;
+        d$last_window = p$tcp$win;
     }
 
-    # if this is a tcp packet increase the flag counter of all flags, which are set
-    if( is_tcp ){
-        if( is_flag_set(p, FIN) ){
-            ++flag_count[c$uid]["FIN"];
-        }
-        if(is_flag_set(p, SYN) ){
-            ++flag_count[c$uid]["SYN"];
-        }
-        if(is_flag_set(p, PSH) ){
-            if( is_fwd){
-                ++flag_count[c$uid]["fwd,PSH"];
+    # inter-arrival times: to the last packet in the same direction, and to the last
+    # packet in either direction
+    local have_iat = F;
+    local iat_flow = 0 sec;
+    if ( s$fwd?$last_time ) {
+        iat_flow = now - s$fwd$last_time;
+        have_iat = T;
+    }
+    if ( s$bwd?$last_time ) {
+        local iat_bwd = now - s$bwd$last_time;
+        if ( ! have_iat || iat_bwd < iat_flow )
+            iat_flow = iat_bwd;
+        have_iat = T;
+    }
+    local have_iat_dir = d?$last_time;
+    local iat_dir = have_iat_dir ? now - d$last_time : 0 sec;
+
+    if ( have_iat ) {
+        local iat_flow_us = |iat_flow| * 1000000.0;
+
+        # a gap longer than subflow_max_iat starts a new subflow
+        if ( iat_flow > subflow_max_iat )
+            ++s$subflows;
+
+        # a gap longer than active_timeout is an idle period and ends the active
+        # period; the next shorter gap starts a new active period
+        if ( iat_flow > active_timeout ) {
+            add_value(s$idle, iat_flow_us);
+            if ( s$in_active ) {
+                add_value(s$active, s$active_now);
+                s$in_active = F;
             }
-            else{
-                ++flag_count[c$uid]["bwd,PSH"];
+            s$new_active_phase = T;
+        }
+        else if ( s$new_active_phase ) {
+            s$active_now = iat_flow_us;
+            s$in_active = T;
+            s$new_active_phase = F;
+        }
+        else
+            s$active_now += iat_flow_us;
+
+        add_value(s$iat, iat_flow_us);
+    }
+
+    if ( have_iat_dir )
+        add_value(d$iat, |iat_dir| * 1000000.0);
+
+    # bulk transmissions: consecutive data packets from one side
+    if ( data_size > 0 ) {
+        local other = is_fwd ? s$bwd : s$fwd;
+        if ( s$previous_was_fwd == is_fwd ) {
+            # the previous data packet came from the same side
+            if ( have_iat_dir && iat_dir < bulk_timeout ) {
+                ++d$run_pkts;
+                d$run_bytes += data_size;
+                d$run_time += |iat_dir|;
+            }
+            else {
+                count_bulk(d);
+                start_bulk(d, data_size);
             }
         }
-        if(is_flag_set(p, ACK) ){
-            ++flag_count[c$uid]["ACK"];
+        else {
+            # the other side sent the previous data packet, which ends its bulk
+            count_bulk(other);
+            start_bulk(d, data_size);
         }
-        if(is_flag_set(p, URG) ){
-            if( is_fwd){
-                ++flag_count[c$uid]["fwd,URG"];
-            }
-            else{
-                ++flag_count[c$uid]["bwd,URG"];
-            }
-        }
-        if(is_flag_set(p, ECE) ){
-            ++flag_count[c$uid]["ECE"];
-        }
-        if(is_flag_set(p, CWR) ){
-            ++flag_count[c$uid]["CWR"];
-        }
-        if(is_flag_set(p, RST) ){
-            ++flag_count[c$uid]["RST"];
-        }
+        s$previous_was_fwd = is_fwd;
     }
 
-
-    # calculate the IAT of this packet
-    local iat = calculate_iat(c$uid);
-
-    # test if already other packets have been seen in this flow and thus the flow IAT could be calculated
-    if( iat?$flow){
-
-        # if the packet has a IAT of more than subflow_max_iat consider it a new subflow. -> increase the subflow counter
-        if( iat$flow > subflow_max_iat){
-            ++num_subflows[c$uid];
-        }
-
-        # if the packet has a IAT of more than active_timeout we have an idle phase behind us -> add the flow IAT as new entry
-        # to the idle_vector vector. Set the new_active_phase to true as we are now in a new active phase. We can not yet
-        # create a new entry for the new active phase, as we don't want to have 0 duration entries for the active phase
-        # multiply the IAT by 1000000 to get its value in microsecond
-        if (iat$flow > active_timeout){
-            idle_vector[c$uid] += (|iat$flow| * 1000000.0);
-            new_active_phase[c$uid] = T;
-        }
-        # if we have received the second packet in this active phase we create an new entry in the active_vector vector, which
-        # we set to the value of the IAT of the current packet. new_active_phase we set to false as it is now not a new active
-        # phase any more.
-        # multiply the IAT by 1000000 to get its value in microsecond
-        else if(new_active_phase[c$uid]){
-            active_vector[c$uid] += (|iat$flow| * 1000000.0);
-            new_active_phase[c$uid] = F;
-        }
-        # if it is not a new active phase then add the IAT of the current packet to the value of the last active phase
-        # multiply the IAT by 1000000 to get its value in microsecond
-        else{
-            active_vector[c$uid][|active_vector[c$uid]|-1] += |iat$flow| * 1000000.0;
-        }
-
-        # add the flow IAT, after converting it to microseconds, to the flow IAT vector
-        iat_vector[c$uid]["flow"] += |iat$flow| * 1000000.0;
-    }
-
-    # if this packet is in fwd direction and not the first packet in fwd direction and thus fwd IAT exists,
-    # add the fwd IAT, after converting it to microseconds, to the fwd IAT vector
-    if( is_fwd && iat?$fwd){
-        iat_vector[c$uid]["fwd"] += |iat$fwd| * 1000000.0;
-    }
-
-
-    # if this packet is in bwd direction and not the first packet in bwd direction and thus bwd IAT exists,
-    # add the bwd IAT, after converting it to microseconds, to the bwd IAT vector
-    if( !is_fwd && iat?$bwd){
-        iat_vector[c$uid]["bwd"] += |iat$bwd| * 1000000.0;
-    }
-
-    # only consider packets with data for the bulk transmission
-    if(data_size > 0){
-        if( is_fwd){
-            # if the previous packet was fwd as this one, the new might be part of a bulk transmission
-            if(previous_was_fwd[c$uid]){
-                # check if the packets are not spaced further apart as bulk_timeout, as we otherwise don't consider them a bulk transmission
-                if(iat?$fwd && iat$fwd < bulk_timeout){
-                    # we are currently in a possible bulk transmission, update the values of the current possible bulk transmission
-                    ++bulk_packets[c$uid]["fwd,tmp"];
-                    bulk_bytes[c$uid]["fwd,tmp"] += data_size;
-                    bulk_time[c$uid]["fwd,tmp"] += |iat$fwd|;
-                }
-                # the new packet arrived later than bulk_timeout thus this terminates the possible previous bulk transmission
-                else{
-                    # see if we saw at least bulk_min_length packets in the previous possible bulk transmission
-                    # if yes it was actually a bulk transmission -> update the main values of bulk
-                    # as the previous direction was fwd we only have to check the fwd direction
-                    if(bulk_packets[c$uid]["fwd,tmp"] >= bulk_min_length){
-                        ++bulk_counter[c$uid]["fwd"];
-                        bulk_packets[c$uid]["fwd"] += bulk_packets[c$uid]["fwd,tmp"];
-                        bulk_bytes[c$uid]["fwd"] += bulk_bytes[c$uid]["fwd,tmp"];
-                        bulk_time[c$uid]["fwd"] += bulk_time[c$uid]["fwd,tmp"];
-                    }
-                    # reset the tracking parameters for possible fwd bulk transmissions
-                    # we already saw one possible packet in this transmission the current one
-                    bulk_packets[c$uid]["fwd,tmp"] = 1;
-                    bulk_bytes[c$uid]["fwd,tmp"] = data_size;
-                    # but since this is the first packet in the bulk transmission, the duration of it is 0
-                    bulk_time[c$uid]["fwd,tmp"] = 0.0;
-                }
-            }
-            # the previous packet was in the other direction (bwd)
-            else{
-                # see if we saw at least bulk_min_length packets in the previous possible bulk transmission
-                # if yes it was actually a bulk transmission -> update the main values of bulk
-                # as the previous direction was bwd we only have to check the bwd direction
-                if(bulk_packets[c$uid]["bwd,tmp"] >= bulk_min_length){
-                    ++bulk_counter[c$uid]["bwd"];
-                    bulk_packets[c$uid]["bwd"] += bulk_packets[c$uid]["bwd,tmp"];
-                    bulk_bytes[c$uid]["bwd"] += bulk_bytes[c$uid]["bwd,tmp"];
-                    bulk_time[c$uid]["bwd"] += bulk_time[c$uid]["bwd,tmp"];
-                }
-                # reset the tracking parameters for possible fwd bulk transmissions
-                # we already saw one possible packet in this transmission the current one
-                bulk_packets[c$uid]["fwd,tmp"] = 1;
-                bulk_bytes[c$uid]["fwd,tmp"] = data_size;
-                # but since this is the first packet in the bulk transmission, the duration of it is 0
-                bulk_time[c$uid]["fwd,tmp"] = 0.0;
-            }
-            # mark that the packet was in fwd direction so we can check if the next packet is also in fwd direction
-            previous_was_fwd[c$uid] = T;
-        }
-        else{
-            # if the previous packet was also bwd, as this one, the new packet might be part of a bulk transmission
-            if(!previous_was_fwd[c$uid]){
-                # check if the packets are not spaced further apart as bulk_timeout, as we otherwise don't consider them a bulk transmission
-                if(iat?$bwd && iat$bwd < bulk_timeout){
-                    # we are currently in a possible bulk transmission, update the values of the current possible bulk transmission
-                    ++bulk_packets[c$uid]["bwd,tmp"];
-                    bulk_bytes[c$uid]["bwd,tmp"] += data_size;
-                    bulk_time[c$uid]["bwd,tmp"] += |iat$bwd|;
-                }
-                # the new packet arrived later than bulk_timeout thus this terminates the possible previous bulk transmission
-                else{
-                    # see if we saw at least bulk_min_length packets in the previous possible bulk transmission
-                    # if yes it was actually a bulk transmission -> update the main values of bulk
-                    # as the previous direction was bwd we only have to check the bwd direction
-                    if(bulk_packets[c$uid]["bwd,tmp"] >= bulk_min_length){
-                        ++bulk_counter[c$uid]["bwd"];
-                        bulk_packets[c$uid]["bwd"] += bulk_packets[c$uid]["bwd,tmp"];
-                        bulk_bytes[c$uid]["bwd"] += bulk_bytes[c$uid]["bwd,tmp"];
-                        bulk_time[c$uid]["bwd"] += bulk_time[c$uid]["bwd,tmp"];
-                    }
-                    # reset the tracking parameters for possible fwd bulk transmissions
-                    # we already saw one possible packet in this transmission the current one
-                    bulk_packets[c$uid]["bwd,tmp"] = 1;
-                    bulk_bytes[c$uid]["bwd,tmp"] = data_size;
-                    # but since this is the first packet in the bulk transmission, the duration of it is 0
-                    bulk_time[c$uid]["bwd,tmp"] = 0.0;
-                }
-            }
-            # the previous packet was in the other direction (fwd)
-            else{
-                # see if we saw at least bulk_min_length packets in the previous possible bulk transmission
-                # if yes it was actually a bulk transmission -> update the main values of bulk
-                # as the previous direction was fwd we only have to check the fwd direction
-                if(bulk_packets[c$uid]["fwd,tmp"] >= bulk_min_length){
-                    ++bulk_counter[c$uid]["fwd"];
-                    bulk_packets[c$uid]["fwd"] += bulk_packets[c$uid]["fwd,tmp"];
-                    bulk_bytes[c$uid]["fwd"] += bulk_bytes[c$uid]["fwd,tmp"];
-                    bulk_time[c$uid]["fwd"] += bulk_time[c$uid]["fwd,tmp"];
-                }
-                # reset the tracking parameters for possible fwd bulk transmissions
-                # we already saw one possible packet in this transmission the current one
-                bulk_packets[c$uid]["bwd,tmp"] = 1;
-                bulk_bytes[c$uid]["bwd,tmp"] = data_size;
-                # but since this is the first packet in the bulk transmission, the duration of it is 0
-                bulk_time[c$uid]["bwd,tmp"] = 0.0;
-            }
-            # mark that the packet was in bwd direction so we can check if the next packet is also in bwd direction
-            previous_was_fwd[c$uid] = F;
-        }
-    }
-    # if we have not yet seen a window size (init_window_size == 0) and the current packet is a tcp packet and
-    # is in fwd direction update the fwd window size
-    if( is_tcp && is_fwd ){
-        if(packet_count[c$uid]["fwd"] ==1 ){
-            window_size[c$uid]["init,fwd"] = p$tcp$win;
-        }
-        window_size[c$uid]["last,fwd"] = p$tcp$win;
-    }
-    # if we have not yet seen a window size (init_window_size == 0) and the current packet is a tcp packet and
-    # is in bwd direction update the bwd window size
-    if( is_tcp && !is_fwd ){
-        if(packet_count[c$uid]["bwd"] ==1 ){
-            window_size[c$uid]["init,bwd"] = p$tcp$win;
-        }
-        window_size[c$uid]["last,bwd"] = p$tcp$win;
-    }
-
-    # update the matching time stamp to the timestamp of this packet
-    if( is_fwd){
-        last_packet_time[c$uid]["fwd"] = network_time();
-    }
-    else{
-        last_packet_time[c$uid]["bwd"] = network_time();
-    }
+    d$last_time = now;
 }
 
 # if the connection is finished calculate all the features and write them to the log file
 event connection_state_remove(c: connection) {
+    if ( ! c?$flowmeter )
+        return;
 
-    # check if the last data transmission was a bulk transfer, if yes update the parameters of the corresponding bulkflow
-    if(bulk_packets[c$uid]["fwd,tmp"] >= bulk_min_length){
-        ++bulk_counter[c$uid]["fwd"];
-        bulk_packets[c$uid]["fwd"] += bulk_packets[c$uid]["fwd,tmp"];
-        bulk_bytes[c$uid]["fwd"] += bulk_bytes[c$uid]["fwd,tmp"];
-        bulk_time[c$uid]["fwd"] += bulk_time[c$uid]["fwd,tmp"];
-    }
-    if(bulk_packets[c$uid]["bwd,tmp"] >= bulk_min_length){
-        ++bulk_counter[c$uid]["bwd"];
-        bulk_packets[c$uid]["bwd"] += bulk_packets[c$uid]["bwd,tmp"];
-        bulk_bytes[c$uid]["bwd"] += bulk_bytes[c$uid]["bwd,tmp"];
-        bulk_time[c$uid]["bwd"] += bulk_time[c$uid]["bwd,tmp"];
-    }
+    local s = c$flowmeter;
+    local fwd = s$fwd;
+    local bwd = s$bwd;
 
-    # get the statistical overview for the payload in fwd and bwd direction
-    local payload_sta_fwd=generate_stats_count(payload_vector[c$uid]["fwd"]);
-    local payload_sta_bwd=generate_stats_count(payload_vector[c$uid]["bwd"]);
+    # the last data packets may have been a bulk transmission
+    count_bulk(fwd);
+    count_bulk(bwd);
 
-    # merge the fwd vector in the bwd vector, can be done as it is not needed anymore afterwards
-    local size_payload_fwd = |payload_vector[c$uid]["fwd"]|;
-    local size_payload_bwd = |payload_vector[c$uid]["bwd"]|;
-    payload_vector[c$uid]["bwd"][size_payload_bwd:size_payload_bwd+size_payload_fwd]=payload_vector[c$uid]["fwd"];
+    if ( s$in_active )
+        add_value(s$active, s$active_now);
 
-    # get the statistical overview for the whole flow
-    local payload_sta_flow=generate_stats_count(payload_vector[c$uid]["bwd"]);
+    local payload_fwd = statistics(fwd$payload);
+    local payload_bwd = statistics(bwd$payload);
+    local payload_flow = statistics(s$payload);
 
-    # delete the payload vectors as they have ben modified to get the whole flow view! so nobody accidentally uses them again
-    delete payload_vector[c$uid];
-
-    # initialize the fwd_pkts_per_sec, bwd_pkts_per_sec, flow_pkts_per_sec and payload_bytes_per_second to 0 in case the division is not possible due to a duration of 0
-    local fwd_pkts_per_sec  = 0.0;
-    local bwd_pkts_per_sec  = 0.0;
+    # rates are 0 for connections of duration 0
+    local fwd_pkts_per_sec = 0.0;
+    local bwd_pkts_per_sec = 0.0;
     local flow_pkts_per_sec = 0.0;
-    local payload_bytes_per_second  = 0.0;
-
-
-    # if duration is > 0 usec then calculate correct values for fwd_pkts_per_sec, bwd_pkts_per_sec, flow_pkts_per_sec, payload_bytes_per_second
-    # the absolut value of c$duration is taken to get a double instead of an interval
-    if(c$duration > 0 usec){
-        fwd_pkts_per_sec = packet_count[c$uid]["fwd"] / |c$duration|;
-        bwd_pkts_per_sec = packet_count[c$uid]["bwd"] / |c$duration|;
-        flow_pkts_per_sec = ( packet_count[c$uid]["fwd"] + packet_count[c$uid]["bwd"] ) / |c$duration|;
-        payload_bytes_per_second = payload_sta_flow$tot / |c$duration|;
+    local payload_bytes_per_second = 0.0;
+    if ( c$duration > 0 usec ) {
+        local duration = |c$duration|;
+        fwd_pkts_per_sec = fwd$pkts / duration;
+        bwd_pkts_per_sec = bwd$pkts / duration;
+        flow_pkts_per_sec = (fwd$pkts + bwd$pkts) / duration;
+        payload_bytes_per_second = payload_flow$tot / duration;
     }
 
-    # initialize the down_up_ratio to 0 incase the division is not possible due to 0 up packets
     local down_up_ratio = 0.0;
+    if ( fwd$pkts > 0 )
+        down_up_ratio = bwd$pkts / (1.0 * fwd$pkts);
 
-    # if the number of fwd packets is > 0 calculate the correct value for down_up_ratio
-    # multiply with 1.0 to have the division take place as doubles and not ints
-    if(packet_count[c$uid]["fwd"] > 0){
-        down_up_ratio = packet_count[c$uid]["bwd"] / (1.0 * packet_count[c$uid]["fwd"]);
-    }
-
-    # initialize all bulk features as 0
+    # bulk averages per bulk transmission, and bytes per second of bulk transmission
     local fwd_bulk_bytes = 0.0;
     local fwd_bulk_packets = 0.0;
-    local bwd_bulk_packets = 0.0;
-    local bwd_bulk_bytes = 0.0;
     local fwd_bulk_rate = 0.0;
+    local bwd_bulk_bytes = 0.0;
+    local bwd_bulk_packets = 0.0;
     local bwd_bulk_rate = 0.0;
-
-    # if the number of fwd bulk transmissions is > 0 calculate the correct value for fwd_bulk_bytes and fwd_bulk_packets
-    # multiply with 1.0 to have the division take place as doubles and not ints
-    if(bulk_counter[c$uid]["fwd"] > 0){
-        fwd_bulk_bytes= bulk_bytes[c$uid]["fwd"] / (1.0 * bulk_counter[c$uid]["fwd"]);
-        fwd_bulk_packets= bulk_packets[c$uid]["fwd"] / (1.0 * bulk_counter[c$uid]["fwd"]);
+    if ( fwd$bulk_count > 0 ) {
+        fwd_bulk_bytes = fwd$bulk_bytes / (1.0 * fwd$bulk_count);
+        fwd_bulk_packets = fwd$bulk_pkts / (1.0 * fwd$bulk_count);
     }
-    # if the number of bwd bulk transmissions is > 0 calculate the correct value for bwd_bulk_bytes and bwd_bulk_packets
-    # multiply with 1.0 to have the division take place as doubles and not ints
-    if(bulk_counter[c$uid]["bwd"] > 0){
-        bwd_bulk_bytes= bulk_bytes[c$uid]["bwd"] / (1.0 * bulk_counter[c$uid]["bwd"]);
-        bwd_bulk_packets= bulk_packets[c$uid]["bwd"] / (1.0 * bulk_counter[c$uid]["bwd"]);
+    if ( bwd$bulk_count > 0 ) {
+        bwd_bulk_bytes = bwd$bulk_bytes / (1.0 * bwd$bulk_count);
+        bwd_bulk_packets = bwd$bulk_pkts / (1.0 * bwd$bulk_count);
     }
-    # if the sum of the durations of all fwd bulk transmissions is > 0 calculate the correct value for fwd_bulk_rate
-    if( bulk_time[c$uid]["fwd"] > 0.0){
-        fwd_bulk_rate = bulk_bytes[c$uid]["fwd"] / bulk_time[c$uid]["fwd"];
-    }
-    # if the sum of the durations of all bwd bulk transmissions is > 0 calculate the correct value for bwd_bulk_rate
-    if( bulk_time[c$uid]["bwd"] > 0.0){
-        bwd_bulk_rate = bulk_bytes[c$uid]["bwd"] / bulk_time[c$uid]["bwd"];
-    }
+    if ( fwd$bulk_time > 0.0 )
+        fwd_bulk_rate = fwd$bulk_bytes / fwd$bulk_time;
+    if ( bwd$bulk_time > 0.0 )
+        bwd_bulk_rate = bwd$bulk_bytes / bwd$bulk_time;
 
-    # fill the Features object for this connection
-    local rec = FlowMeter::Features($uid = c$uid, $flow_duration = c$duration, $bwd_pkts_tot=packet_count[c$uid]["bwd"], $fwd_pkts_tot=packet_count[c$uid]["fwd"],
-                                           $flow_FIN_flag_count = flag_count[c$uid]["FIN"], $flow_SYN_flag_count = flag_count[c$uid]["SYN"], $flow_RST_flag_count = flag_count[c$uid]["RST"],
-                                           $fwd_PSH_flag_count = flag_count[c$uid]["fwd,PSH"], $bwd_PSH_flag_count = flag_count[c$uid]["bwd,PSH"], $flow_ACK_flag_count = flag_count[c$uid]["ACK"],
-                                           $fwd_URG_flag_count = flag_count[c$uid]["fwd,URG"], $bwd_URG_flag_count = flag_count[c$uid]["bwd,URG"], $flow_CWR_flag_count = flag_count[c$uid]["CWR"], $flow_ECE_flag_count = flag_count[c$uid]["ECE"],
-                                           $fwd_pkts_per_sec = fwd_pkts_per_sec, $bwd_pkts_per_sec = bwd_pkts_per_sec, $flow_pkts_per_sec = flow_pkts_per_sec, $down_up_ratio = down_up_ratio,
-                                           $fwd_header_size_tot = header_count[c$uid]["fwd,tot"], $fwd_header_size_min = header_count[c$uid]["fwd,min"], $fwd_header_size_max = header_count[c$uid]["fwd,max"],
-                                           $bwd_header_size_tot = header_count[c$uid]["bwd,tot"], $bwd_header_size_min = header_count[c$uid]["bwd,min"], $bwd_header_size_max = header_count[c$uid]["bwd,max"],
-                                           $fwd_data_pkts_tot = data_packet_count[c$uid]["fwd"], $bwd_data_pkts_tot = data_packet_count[c$uid]["bwd"], $payload_bytes_per_second = payload_bytes_per_second,
-                                           $fwd_pkts_payload = payload_sta_fwd, $bwd_pkts_payload = payload_sta_bwd, $flow_pkts_payload = payload_sta_flow,
-                                           $fwd_subflow_pkts = packet_count[c$uid]["fwd"] / (1.0 * num_subflows[c$uid]), $bwd_subflow_pkts = packet_count[c$uid]["bwd"] / (1.0 * num_subflows[c$uid]),
-                                           $fwd_subflow_bytes = payload_sta_fwd$tot / num_subflows[c$uid], $bwd_subflow_bytes = payload_sta_bwd$tot / num_subflows[c$uid],
-                                           $active=generate_stats_double(active_vector[c$uid]), $idle=generate_stats_double(idle_vector[c$uid]),
-                                           $fwd_iat=generate_stats_double(iat_vector[c$uid]["fwd"]), $bwd_iat=generate_stats_double(iat_vector[c$uid]["bwd"]), $flow_iat = generate_stats_double(iat_vector[c$uid]["flow"]),
-                                           $fwd_bulk_bytes = fwd_bulk_bytes, $bwd_bulk_bytes = bwd_bulk_bytes, $fwd_bulk_packets =fwd_bulk_packets , $bwd_bulk_packets = bwd_bulk_packets,
-                                           $fwd_bulk_rate = fwd_bulk_rate, $bwd_bulk_rate = bwd_bulk_rate, $fwd_init_window_size = window_size[c$uid]["init,fwd"], $bwd_init_window_size = window_size[c$uid]["init,bwd"],
-                                           $fwd_last_window_size = window_size[c$uid]["last,fwd"], $bwd_last_window_size = window_size[c$uid]["last,bwd"]);
+    local rec = FlowMeter::Features($uid=c$uid, $flow_duration=c$duration,
+        $fwd_pkts_tot=fwd$pkts, $bwd_pkts_tot=bwd$pkts,
+        $fwd_data_pkts_tot=fwd$data_pkts, $bwd_data_pkts_tot=bwd$data_pkts,
+        $fwd_pkts_per_sec=fwd_pkts_per_sec, $bwd_pkts_per_sec=bwd_pkts_per_sec,
+        $flow_pkts_per_sec=flow_pkts_per_sec, $down_up_ratio=down_up_ratio,
+        $fwd_header_size_tot=fwd$header_tot, $fwd_header_size_min=fwd$header_min, $fwd_header_size_max=fwd$header_max,
+        $bwd_header_size_tot=bwd$header_tot, $bwd_header_size_min=bwd$header_min, $bwd_header_size_max=bwd$header_max,
+        $flow_FIN_flag_count=s$fin, $flow_SYN_flag_count=s$syn, $flow_RST_flag_count=s$rst,
+        $fwd_PSH_flag_count=fwd$psh, $bwd_PSH_flag_count=bwd$psh, $flow_ACK_flag_count=s$ack,
+        $fwd_URG_flag_count=fwd$urg, $bwd_URG_flag_count=bwd$urg,
+        $flow_CWR_flag_count=s$cwr, $flow_ECE_flag_count=s$ece,
+        $fwd_pkts_payload=payload_fwd, $bwd_pkts_payload=payload_bwd, $flow_pkts_payload=payload_flow,
+        $fwd_iat=statistics(fwd$iat), $bwd_iat=statistics(bwd$iat), $flow_iat=statistics(s$iat),
+        $payload_bytes_per_second=payload_bytes_per_second,
+        $fwd_subflow_pkts=fwd$pkts / (1.0 * s$subflows), $bwd_subflow_pkts=bwd$pkts / (1.0 * s$subflows),
+        $fwd_subflow_bytes=payload_fwd$tot / s$subflows, $bwd_subflow_bytes=payload_bwd$tot / s$subflows,
+        $fwd_bulk_bytes=fwd_bulk_bytes, $bwd_bulk_bytes=bwd_bulk_bytes,
+        $fwd_bulk_packets=fwd_bulk_packets, $bwd_bulk_packets=bwd_bulk_packets,
+        $fwd_bulk_rate=fwd_bulk_rate, $bwd_bulk_rate=bwd_bulk_rate,
+        $active=statistics(s$active), $idle=statistics(s$idle),
+        $fwd_init_window_size=fwd$init_window, $bwd_init_window_size=bwd$init_window,
+        $fwd_last_window_size=fwd$last_window, $bwd_last_window_size=bwd$last_window);
 
-
-
-
-    # delete the still existing table entries of this connection, as they are now not needed any more
-    delete packet_count[c$uid];
-    delete flag_count[c$uid];
-    delete data_packet_count[c$uid];
-    delete header_count[c$uid];
-    delete num_subflows[c$uid];
-    delete active_vector[c$uid];
-    delete idle_vector[c$uid];
-    delete new_active_phase[c$uid];
-    delete bulk_counter[c$uid];
-    delete bulk_bytes[c$uid];
-    delete bulk_time[c$uid];
-    delete previous_was_fwd[c$uid];
-    delete bulk_packets[c$uid];
-    delete window_size[c$uid];
-    delete iat_vector[c$uid];
-    # write the measures of this connection to the log file
     Log::write(FlowMeter::LOG, rec);
 }
-
