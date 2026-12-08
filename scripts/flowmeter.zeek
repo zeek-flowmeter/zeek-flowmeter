@@ -87,6 +87,8 @@ export {
 
 # IP protocol numbers
 const IPPROTO_ICMP = 1;
+const IPPROTO_TCP = 6;
+const IPPROTO_UDP = 17;
 const IPPROTO_ICMPV6 = 58;
 
 # TCP flag bits
@@ -292,6 +294,59 @@ function transport_proto(p: pkt_hdr): count {
     return e$id;
 }
 
+# Transport header fields read from the captured bytes of a packet.
+type CapturedHeader: record {
+    # source port (TCP and UDP)
+    sport: count &optional;
+    # TCP header length, flags and window
+    hl: count &optional;
+    flags: count &optional;
+    win: count &optional;
+};
+
+# Whether the packet's IP header starts at offset off of the captured frame: the
+# version and the source address there match.
+function ip_header_at(data: string, off: count, p: pkt_hdr): bool {
+    if ( p?$ip )
+        return |data| >= off + 20 && bytestring_to_count(data[off]) / 16 == 4 &&
+               raw_bytes_to_v4_addr(data[off + 12:off + 16]) == p$ip$src;
+
+    return |data| >= off + 40 && bytestring_to_count(data[off]) / 16 == 6 &&
+           raw_bytes_to_v6_addr(data[off + 8:off + 24]) == p$ip6$src;
+}
+
+# Zeek fills in pkt_hdr's tcp and udp records only when the capture holds the whole
+# packet. For a packet cut short by the capture's snaplen, this reads the TCP or UDP
+# header from the captured bytes, as far as they hold it. The IP datagram (ip_len
+# bytes, with the transport header l4_off bytes into it) is the end of the frame, so
+# it starts ip_len bytes before the frame's original end, or 4 bytes earlier when
+# the frame ends with an Ethernet frame check sequence.
+function captured_header(p: pkt_hdr, proto: count, ip_len: count, l4_off: count): CapturedHeader {
+    local h = CapturedHeader();
+    local pkt = get_current_packet();
+    if ( pkt$len < ip_len )
+        return h;
+
+    local data = pkt$data;
+    local off = pkt$len - ip_len;
+    if ( ! ip_header_at(data, off, p) ) {
+        if ( off >= 4 && ip_header_at(data, off - 4, p) )
+            off -= 4;
+        else
+            return h;
+    }
+
+    local l4 = off + l4_off;
+    if ( |data| >= l4 + 2 )
+        h$sport = bytestring_to_count(data[l4:l4 + 2]);
+    if ( proto == IPPROTO_TCP && |data| >= l4 + 16 ) {
+        h$hl = bytestring_to_count(data[l4 + 12]) / 16 * 4;
+        h$flags = bytestring_to_count(data[l4 + 13]);
+        h$win = bytestring_to_count(data[l4 + 14:l4 + 16]);
+    }
+    return h;
+}
+
 redef record connection += {
     flowmeter: FlowMeter::State &optional;
 };
@@ -304,17 +359,59 @@ event zeek_init() &priority=5 {
 event new_packet(c: connection, p: pkt_hdr) {
     local now = network_time();
 
+    # the IP datagram's length and its payload: what follows the IP header and, for
+    # IPv6, its extension headers
+    local ip_len = 0;
+    local ip_payload = 0;
+    if ( p?$ip6 ) {
+        ip_len = 40 + p$ip6$len;
+        local ext_size = ip6_extensions_size(p$ip6);
+        if ( p$ip6$len > ext_size )
+            ip_payload = p$ip6$len - ext_size;
+    }
+    else {
+        ip_len = p$ip$len;
+        if ( p$ip$len > p$ip$hl )
+            ip_payload = p$ip$len - p$ip$hl;
+    }
+    local proto = p?$tcp ? IPPROTO_TCP : ( p?$udp ? IPPROTO_UDP : transport_proto(p) );
+
+    # the transport header: from pkt_hdr, or from the captured bytes when the capture
+    # cut the packet short and Zeek left it out of pkt_hdr
+    local has_tcp = F;
+    local tcp_hl = 0;
+    local tcp_flags = 0;
+    local tcp_win = 0;
+    local has_port = F;
+    local sport = 0;
+    if ( p?$tcp ) {
+        has_tcp = T;
+        tcp_hl = p$tcp$hl;
+        tcp_flags = p$tcp$flags;
+        tcp_win = p$tcp$win;
+        has_port = T;
+        sport = port_to_count(p$tcp$sport);
+    }
+    else if ( p?$udp ) {
+        has_port = T;
+        sport = port_to_count(p$udp$sport);
+    }
+    else if ( proto == IPPROTO_TCP || proto == IPPROTO_UDP ) {
+        local h = captured_header(p, proto, ip_len, ip_len - ip_payload);
+        if ( h?$sport ) {
+            has_port = T;
+            sport = h$sport;
+        }
+        if ( h?$hl ) {
+            has_tcp = T;
+            tcp_hl = h$hl;
+            tcp_flags = h$flags;
+            tcp_win = h$win;
+        }
+    }
+
     # the sending endpoint: its address, and its port for TCP and UDP
     local src = p?$ip ? p$ip$src : p$ip6$src;
-    local has_port = T;
-    local sport = 0;
-    if ( p?$tcp )
-        sport = port_to_count(p$tcp$sport);
-    else if ( p?$udp )
-        sport = port_to_count(p$udp$sport);
-    else
-        has_port = F;
-
     if ( ! c?$flowmeter ) {
         c$flowmeter = new_state(src);
         if ( has_port )
@@ -324,27 +421,15 @@ event new_packet(c: connection, p: pkt_hdr) {
     local s = c$flowmeter;
     local from_a = src == s$a_addr && ( ! has_port || ! s?$a_port || sport == s$a_port );
     local d = from_a ? s$a : s$b;
-    local is_tcp = p?$tcp;
 
     ++d$pkts;
 
-    # the IP payload: what follows the IP header and, for IPv6, its extension headers
-    local ip_payload = 0;
-    if ( p?$ip6 ) {
-        local ext_size = ip6_extensions_size(p$ip6);
-        if ( p$ip6$len > ext_size )
-            ip_payload = p$ip6$len - ext_size;
-    }
-    else if ( p$ip$len > p$ip$hl )
-        ip_payload = p$ip$len - p$ip$hl;
-
     # header size: the transport header (TCP header with options, 8 bytes for UDP and
     # ICMP); the payload is the rest of the IP payload
-    local proto = transport_proto(p);
     local header_size = 0;
-    if ( is_tcp )
-        header_size = p$tcp$hl;
-    else if ( p?$udp || proto == IPPROTO_ICMP || proto == IPPROTO_ICMPV6 )
+    if ( has_tcp )
+        header_size = tcp_hl;
+    else if ( proto == IPPROTO_UDP || proto == IPPROTO_ICMP || proto == IPPROTO_ICMPV6 )
         header_size = 8;
     if ( header_size > ip_payload )
         header_size = ip_payload;
@@ -361,27 +446,26 @@ event new_packet(c: connection, p: pkt_hdr) {
     if ( data_size > 0 )
         ++d$data_pkts;
 
-    if ( is_tcp ) {
-        local flags = p$tcp$flags;
-        if ( flags & FIN > 0 )
+    if ( has_tcp ) {
+        if ( tcp_flags & FIN > 0 )
             ++s$fin;
-        if ( flags & SYN > 0 )
+        if ( tcp_flags & SYN > 0 )
             ++s$syn;
-        if ( flags & RST > 0 )
+        if ( tcp_flags & RST > 0 )
             ++s$rst;
-        if ( flags & ACK > 0 )
+        if ( tcp_flags & ACK > 0 )
             ++s$ack;
-        if ( flags & ECE > 0 )
+        if ( tcp_flags & ECE > 0 )
             ++s$ece;
-        if ( flags & CWR > 0 )
+        if ( tcp_flags & CWR > 0 )
             ++s$cwr;
-        if ( flags & PSH > 0 )
+        if ( tcp_flags & PSH > 0 )
             ++d$psh;
-        if ( flags & URG > 0 )
+        if ( tcp_flags & URG > 0 )
             ++d$urg;
         if ( d$pkts == 1 )
-            d$init_window = p$tcp$win;
-        d$last_window = p$tcp$win;
+            d$init_window = tcp_win;
+        d$last_window = tcp_win;
     }
 
     # inter-arrival times: to the last packet in the same direction, and to the last
