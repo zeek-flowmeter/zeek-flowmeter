@@ -468,7 +468,7 @@ event new_packet(c: connection, p: pkt_hdr) {
     local data_size = ip_payload - header_size;
 
     d$header_tot += header_size;
-    if ( d$header_min > header_size || d$header_min == 0 )
+    if ( d$pkts == 1 || header_size < d$header_min )
         d$header_min = header_size;
     if ( d$header_max < header_size )
         d$header_max = header_size;
