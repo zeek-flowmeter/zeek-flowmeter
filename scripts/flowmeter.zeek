@@ -193,7 +193,7 @@ function new_direction(): Direction {
 type State: record {
     a: Direction;
     b: Direction;
-    # endpoint a: address, and port if the protocol has ports
+    # endpoint a: address, and port (TCP, UDP) or message type (ICMP)
     a_addr: addr;
     a_port: count &optional;
     # payload bytes per packet, both directions
@@ -302,7 +302,7 @@ function transport_proto(p: pkt_hdr): count {
 
 # Transport header fields read from the captured bytes of a packet.
 type CapturedHeader: record {
-    # source port (TCP and UDP)
+    # source port (TCP and UDP) or message type (ICMP)
     sport: count &optional;
     # TCP header length, flags and window
     hl: count &optional;
@@ -371,6 +371,11 @@ function captured_header(p: pkt_hdr, proto: count, ip_len: count, l4_off: count)
         return h;
 
     local l4 = int_to_count(ip_off) + l4_off;
+    if ( proto == IPPROTO_ICMP || proto == IPPROTO_ICMPV6 ) {
+        if ( |data| > l4 )
+            h$sport = bytestring_to_count(data[l4]);
+        return h;
+    }
     if ( |data| >= l4 + 2 )
         h$sport = bytestring_to_count(data[l4:l4 + 2]);
     if ( proto == IPPROTO_TCP && |data| >= l4 + 16 ) {
@@ -428,7 +433,11 @@ event new_packet(c: connection, p: pkt_hdr) {
         has_port = T;
         sport = port_to_count(p$udp$sport);
     }
-    else if ( proto == IPPROTO_TCP || proto == IPPROTO_UDP ) {
+    else if ( p?$icmp ) {
+        has_port = T;
+        sport = p$icmp$icmp_type;
+    }
+    else if ( proto == IPPROTO_TCP || proto == IPPROTO_UDP || proto == IPPROTO_ICMP || proto == IPPROTO_ICMPV6 ) {
         local h = captured_header(p, proto, ip_len, l4_off);
         if ( h?$sport ) {
             has_port = T;
@@ -442,7 +451,8 @@ event new_packet(c: connection, p: pkt_hdr) {
         }
     }
 
-    # the sending endpoint: its address, and its port for TCP and UDP
+    # the sending endpoint: its address, and its port for TCP and UDP or its message
+    # type for ICMP, which Zeek uses as the ICMP connection's ports
     local src = p?$ip ? p$ip$src : p$ip6$src;
     if ( ! c?$flowmeter ) {
         c$flowmeter = new_state(src, now);
@@ -588,10 +598,10 @@ event connection_state_remove(c: connection) {
     local s = c$flowmeter;
 
     # forward is the originator's side, by the connection's final roles: endpoint a
-    # is the originator if it has the originator's address and, for TCP and UDP, its
-    # port (for other protocols, Zeek's connection ports are ICMP types and codes)
+    # is the originator if it has the originator's address and port (for ICMP, the
+    # originator's message type, which Zeek uses as its port)
     local a_is_orig = s$a_addr == c$id$orig_h;
-    if ( s?$a_port && ( is_tcp_port(c$id$orig_p) || is_udp_port(c$id$orig_p) ) )
+    if ( s?$a_port && ( is_tcp_port(c$id$orig_p) || is_udp_port(c$id$orig_p) || is_icmp_port(c$id$orig_p) ) )
         a_is_orig = a_is_orig && s$a_port == port_to_count(c$id$orig_p);
     local fwd = a_is_orig ? s$a : s$b;
     local bwd = a_is_orig ? s$b : s$a;
