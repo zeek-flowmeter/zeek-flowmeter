@@ -154,8 +154,9 @@ type Direction: record {
     payload: Running;
     # inter-arrival times in this direction, in microseconds
     iat: Running;
-    # time of the last packet in this direction
+    # time of the last packet and of the last data packet in this direction
     last_time: time &optional;
+    last_data_time: time &optional;
     # the possible bulk transmission in progress: packets, bytes, duration in seconds
     run_pkts: count;
     run_bytes: count;
@@ -366,15 +367,17 @@ event new_packet(c: connection, p: pkt_hdr) {
     if ( have_iat_dir )
         add_value(d$iat, |iat_dir| * 1000000.0);
 
-    # bulk transmissions: consecutive data packets from one side
+    # bulk transmissions: consecutive data packets from one side, each less than
+    # bulk_timeout after the previous one
     if ( data_size > 0 ) {
         local other = is_fwd ? s$bwd : s$fwd;
         if ( s?$last_data_fwd && s$last_data_fwd == is_fwd ) {
             # the previous data packet came from the same side
-            if ( have_iat_dir && iat_dir < bulk_timeout ) {
+            local data_gap = now - d$last_data_time;
+            if ( data_gap < bulk_timeout ) {
                 ++d$run_pkts;
                 d$run_bytes += data_size;
-                d$run_time += |iat_dir|;
+                d$run_time += |data_gap|;
             }
             else {
                 end_bulk(d);
@@ -389,6 +392,7 @@ event new_packet(c: connection, p: pkt_hdr) {
             start_bulk(d, data_size);
         }
         s$last_data_fwd = is_fwd;
+        d$last_data_time = now;
     }
 
     d$last_time = now;
