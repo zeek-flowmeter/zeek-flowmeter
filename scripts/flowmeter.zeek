@@ -4,6 +4,20 @@ export {
     # Create an ID for the new Log stream
     redef enum Log::ID += { LOG };
 
+    ## The maximal inter-arrival time between two packets of a subflow; a longer gap
+    ## starts a new subflow.
+    const subflow_max_iat = 1 sec &redef;
+
+    ## The maximal inter-arrival time between two packets of an active period; a longer
+    ## gap is an idle period.
+    const active_timeout = 5 sec &redef;
+
+    ## The maximal inter-arrival time between two data packets of a bulk transmission.
+    const bulk_timeout = 1 sec &redef;
+
+    ## The minimal number of data packets in a bulk transmission.
+    const bulk_min_length = 5 &redef;
+
     # define a record to hold all the calculate statistical values of a vector
     type statistics_info: record {
         min: double &log;
@@ -113,18 +127,6 @@ const  ACK=16;
 const  URG=32;
 const  ECE=64;
 const  CWR=128;
-
-# constant defining the maximum iat between two packets before they are counted to different subflows
-const subflow_max_iat = 1 sec &redef;
-
-# constant defining the maximum IAT between two packets so that they are still considered to be part of the same active phase
-const active_timeout = 5 sec &redef;
-
-# constant defining the maximum IAT between two packets so that they are still considered to be part of the same bulk transmission
-const bulk_timeout = 1 sec &redef;
-
-# constant defining the minimal number of packets which have to be transmitted to count as a bulk transmission
-const bulk_min_length = 5 &redef;
 
 # struct to hold the calculation from the IAT, using a record as this allows to test for the existence of the value
 type inter_arrival_time: record {
