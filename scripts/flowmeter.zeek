@@ -217,10 +217,14 @@ type State: record {
     new_active_phase: bool;
     # whether endpoint a sent the last data packet, unset before the first one
     last_data_a: bool &optional;
+    # times of the first and the last packet
+    first_time: time;
+    last_time: time;
 };
 
-function new_state(a_addr: addr): State {
+function new_state(a_addr: addr, now: time): State {
     return State($a=new_direction(), $b=new_direction(), $a_addr=a_addr,
+                 $first_time=now, $last_time=now,
                  $payload=new_running(), $iat=new_running(),
                  $fin=0, $syn=0, $rst=0, $ack=0, $ece=0, $cwr=0, $subflows=1,
                  $active=new_running(), $idle=new_running(), $active_now=0.0, $in_active=F,
@@ -441,7 +445,7 @@ event new_packet(c: connection, p: pkt_hdr) {
     # the sending endpoint: its address, and its port for TCP and UDP
     local src = p?$ip ? p$ip$src : p$ip6$src;
     if ( ! c?$flowmeter ) {
-        c$flowmeter = new_state(src);
+        c$flowmeter = new_state(src, now);
         if ( has_port )
             c$flowmeter$a_port = sport;
     }
@@ -573,6 +577,7 @@ event new_packet(c: connection, p: pkt_hdr) {
     }
 
     d$last_time = now;
+    s$last_time = now;
 }
 
 # if the connection is finished calculate all the features and write them to the log file
@@ -602,17 +607,19 @@ event connection_state_remove(c: connection) {
     local payload_bwd = statistics(bwd$payload);
     local payload_flow = statistics(s$payload);
 
-    # rates are 0 for connections of duration 0
+    # the duration: from the first to the last packet, by network time, which never
+    # goes backwards; rates are 0 for connections of duration 0
+    local duration = s$last_time - s$first_time;
     local fwd_pkts_per_sec = 0.0;
     local bwd_pkts_per_sec = 0.0;
     local flow_pkts_per_sec = 0.0;
     local payload_bytes_per_second = 0.0;
-    if ( c$duration > 0 usec ) {
-        local duration = |c$duration|;
-        fwd_pkts_per_sec = fwd$pkts / duration;
-        bwd_pkts_per_sec = bwd$pkts / duration;
-        flow_pkts_per_sec = (fwd$pkts + bwd$pkts) / duration;
-        payload_bytes_per_second = payload_flow$tot / duration;
+    if ( duration > 0 usec ) {
+        local seconds = |duration|;
+        fwd_pkts_per_sec = fwd$pkts / seconds;
+        bwd_pkts_per_sec = bwd$pkts / seconds;
+        flow_pkts_per_sec = (fwd$pkts + bwd$pkts) / seconds;
+        payload_bytes_per_second = payload_flow$tot / seconds;
     }
 
     local down_up_ratio = 0.0;
@@ -639,7 +646,7 @@ event connection_state_remove(c: connection) {
     if ( bwd$bulk_time > 0.0 )
         bwd_bulk_rate = bwd$bulk_bytes / bwd$bulk_time;
 
-    local rec = FlowMeter::Features($uid=c$uid, $flow_duration=c$duration,
+    local rec = FlowMeter::Features($uid=c$uid, $flow_duration=duration,
         $fwd_pkts_tot=fwd$pkts, $bwd_pkts_tot=bwd$pkts,
         $fwd_data_pkts_tot=fwd$data_pkts, $bwd_data_pkts_tot=bwd$data_pkts,
         $fwd_pkts_per_sec=fwd_pkts_per_sec, $bwd_pkts_per_sec=bwd_pkts_per_sec,
