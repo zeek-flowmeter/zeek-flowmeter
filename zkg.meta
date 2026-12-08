@@ -1,3 +1,12 @@
 [package]
-aliases = flowmeter
+description = Flow features for every connection Zeek tracks, in the style of
+	CICFlowMeter: packet counts and sizes, header and payload sizes,
+	inter-arrival times, TCP flags, subflows, bulk transmissions, active and idle
+	periods, and TCP windows. One row per conn.log row in flowmeter.log, keyed
+	by uid, for traffic classification and machine learning.
+tags = flow, features, cicflowmeter, statistics, machine learning, traffic classification, conn
 script_dir = scripts
+aliases = flowmeter
+depends =
+	zeek >=8.0.0
+test_command = cd testing && btest -d -j
