@@ -307,38 +307,55 @@ type CapturedHeader: record {
 };
 
 # Whether the packet's IP header starts at offset off of the captured frame: the
-# version and the source address there match.
+# version, the addresses and, for IPv4, the protocol there match. Comparing the
+# protocol tells an inner header from an outer one with the same addresses.
 function ip_header_at(data: string, off: count, p: pkt_hdr): bool {
     if ( p?$ip )
         return |data| >= off + 20 && bytestring_to_count(data[off]) / 16 == 4 &&
-               raw_bytes_to_v4_addr(data[off + 12:off + 16]) == p$ip$src;
+               bytestring_to_count(data[off + 9]) == p$ip$p &&
+               raw_bytes_to_v4_addr(data[off + 12:off + 16]) == p$ip$src &&
+               raw_bytes_to_v4_addr(data[off + 16:off + 20]) == p$ip$dst;
 
     return |data| >= off + 40 && bytestring_to_count(data[off]) / 16 == 6 &&
-           raw_bytes_to_v6_addr(data[off + 8:off + 24]) == p$ip6$src;
+           raw_bytes_to_v6_addr(data[off + 8:off + 24]) == p$ip6$src &&
+           raw_bytes_to_v6_addr(data[off + 24:off + 40]) == p$ip6$dst;
+}
+
+# The farthest into a frame an IP header is looked for: link-layer headers, VLAN
+# tags, MPLS labels and tunnel headers before it.
+const max_ip_offset = 256;
+
+# The offset of the packet's IP header in the captured frame, or -1. An IP datagram
+# of ip_len bytes ends the frame, so it usually starts ip_len bytes before the
+# frame's original end. When it does not, because the frame ends with a trailer
+# (an Ethernet frame check sequence, a capture device's timestamp) or ip_len is not
+# known (0), the header is looked for from the frame's start.
+function ip_header_offset(pkt: pcap_packet, p: pkt_hdr, ip_len: count): int {
+    if ( ip_len > 0 && pkt$len >= ip_len && ip_header_at(pkt$data, pkt$len - ip_len, p) )
+        return pkt$len - ip_len;
+
+    local off = 0;
+    while ( off <= max_ip_offset && off < |pkt$data| ) {
+        if ( ip_header_at(pkt$data, off, p) )
+            return off;
+        ++off;
+    }
+    return -1;
 }
 
 # Zeek fills in pkt_hdr's tcp and udp records only when the capture holds the whole
 # packet. For a packet cut short by the capture's snaplen, this reads the TCP or UDP
-# header from the captured bytes, as far as they hold it. The IP datagram (ip_len
-# bytes, with the transport header l4_off bytes into it) is the end of the frame, so
-# it starts ip_len bytes before the frame's original end, or 4 bytes earlier when
-# the frame ends with an Ethernet frame check sequence.
+# header from the captured bytes, as far as they hold it. The IP datagram is ip_len
+# bytes long, with the transport header l4_off bytes into it.
 function captured_header(p: pkt_hdr, proto: count, ip_len: count, l4_off: count): CapturedHeader {
     local h = CapturedHeader();
     local pkt = get_current_packet();
-    if ( pkt$len < ip_len )
+    local data = pkt$data;
+    local ip_off = ip_header_offset(pkt, p, ip_len);
+    if ( ip_off < 0 )
         return h;
 
-    local data = pkt$data;
-    local off = pkt$len - ip_len;
-    if ( ! ip_header_at(data, off, p) ) {
-        if ( off >= 4 && ip_header_at(data, off - 4, p) )
-            off -= 4;
-        else
-            return h;
-    }
-
-    local l4 = off + l4_off;
+    local l4 = int_to_count(ip_off) + l4_off;
     if ( |data| >= l4 + 2 )
         h$sport = bytestring_to_count(data[l4:l4 + 2]);
     if ( proto == IPPROTO_TCP && |data| >= l4 + 16 ) {
