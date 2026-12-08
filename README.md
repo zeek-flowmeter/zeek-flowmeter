@@ -39,7 +39,7 @@ To run FlowMeter with your site configuration, add `@load flowmeter` to `local.z
 
     zeek -r trace.pcap local
 
-Zeek ignores packets with invalid checksums. Captures taken on a sending host often have invalid checksums because of checksum offloading; add `-C` to analyze them anyway.
+Captures taken on a sending host often have invalid checksums because of checksum offloading, and IPv4 lengths of 0 because of segmentation offload. Zeek analyzes such packets only with `-C`, so add it for these captures. See [Packets](#packets) for how FlowMeter counts packets that Zeek rejects.
 
 For large captures, Zeek's script optimizer (`zeek -O ZAM ...`) halves the time FlowMeter adds to Zeek's, at the cost of a longer start and more memory (see [Performance](#performance)).
 
@@ -67,17 +67,23 @@ None of these parameters splits a connection: see [Flows](#flows).
 
 A flow is a connection as Zeek tracks it, and `flowmeter.log` has one row per connection, written when Zeek removes the connection. FlowMeter does not split long connections into several rows by time, as CICFlowMeter's flow timeout does. When a connection ends follows from Zeek: TCP connections end after their FIN or RST exchange, and every connection ends after a period of inactivity (`tcp_inactivity_timeout`, `udp_inactivity_timeout`, `icmp_inactivity_timeout`; see Zeek's documentation). `active_timeout` divides a connection's time into active and idle periods, but does not end the connection.
 
+### Packets
+
+FlowMeter counts every packet Zeek assigns to a connection. That includes packets that Zeek's protocol analysis then rejects and `conn.log` leaves out: packets with invalid checksums when Zeek checks them (without `-C`), and packets with malformed headers, such as a TCP data offset below 5. Packets Zeek drops before assigning them to a connection are in neither log: packets cut short inside their TCP header, cut packets inside IP-in-IP tunnels, and, without `-C`, IPv4 packets with a length of 0.
+
 ### Directions
 
-Forward is the originator's side and backward the responder's, as in `conn.log`. Zeek can flip the originator and responder after the first packets, for example when a capture starts at a SYN-ACK; FlowMeter assigns packets to the two endpoints by address and, for TCP and UDP, port, and maps the endpoints to directions by the final roles.
+Forward is the originator's side and backward the responder's, as in `conn.log`. Zeek can flip the originator and responder after the first packets, for example when a capture starts at a SYN-ACK. FlowMeter assigns packets to the two endpoints by address and by port (TCP and UDP) or message type (ICMP, which Zeek uses as ports), and maps the endpoints to directions by the final roles.
 
 ### Headers and payloads
 
-The header size of a packet is its transport header: the TCP header with its options, 8 bytes for UDP and for ICMP, and 0 for other protocols. The payload size is the IP payload without the transport header, where the IP payload excludes the IP header and IPv6 extension headers. Both come from the IP and transport headers, so they are right for packets that the capture cut short (a capture with a snaplen): the transport header is read from the captured bytes when Zeek does not provide it. A data packet is a packet with a payload size above 0.
+The header size of a packet is its transport header: the TCP header with its options (as its data offset gives it), 8 bytes for UDP and for ICMP, and 0 for other protocols. The payload size is the IP payload without the transport header, where the IP payload excludes the IP header and IPv6 extension headers. A data packet is a packet with a payload size above 0.
+
+Both sizes come from the IP and transport headers, so they are right for packets that the capture cut short (a capture with a snaplen): when Zeek does not provide the transport header, it is read from the captured bytes, behind any link-layer header or frame trailer. When the IP header gives a length of 0, as captures on a host with segmentation offload show large segments, the length is taken from the capture, as Zeek does.
 
 ### Times
 
-Times come from Zeek's network time, which follows the packet timestamps but never goes backwards: a packet with an earlier timestamp than the one before it counts as arriving at the same time. Inter-arrival times, active and idle periods are in microseconds; `flow_duration` is in seconds.
+Times come from Zeek's network time, which follows the packet timestamps but never goes backwards: a packet with an earlier timestamp than the one before it counts as arriving at the same time. `flow_duration` is the time from the first to the last packet, in seconds. It can differ from `conn.log`'s duration, which ends at the second FIN of a TCP connection and follows the raw timestamps. Inter-arrival times, active and idle periods are in microseconds; they come from double-precision timestamps, accurate to about 0.2 µs.
 
 ### Statistics
 
@@ -100,18 +106,18 @@ A gap of more than `active_timeout` between two packets is an idle period. Each 
 | Feature | Description | In CICFlowMeter |
 | --- | --- | --- |
 | uid | Zeek's connection uid, as in `conn.log` | No |
-| flow_duration | The connection's duration in seconds, as in `conn.log` (0 if Zeek saw one packet) | Yes |
+| flow_duration | Time from the first to the last packet, in seconds (0 for a single packet) | Yes |
 | fwd_pkts_tot | Packets sent forward | Yes |
 | bwd_pkts_tot | Packets sent backward | Yes |
 | fwd_data_pkts_tot | Data packets sent forward | Yes |
 | bwd_data_pkts_tot | Data packets sent backward | No |
-| fwd_pkts_per_sec | Forward packets per second of the connection's duration (0 if the duration is 0) | Yes |
-| bwd_pkts_per_sec | Backward packets per second of the connection's duration (0 if the duration is 0) | Yes |
-| flow_pkts_per_sec | Packets per second of the connection's duration (0 if the duration is 0) | Yes |
+| fwd_pkts_per_sec | Forward packets per second of `flow_duration` (0 if it is 0) | Yes |
+| bwd_pkts_per_sec | Backward packets per second of `flow_duration` (0 if it is 0) | Yes |
+| flow_pkts_per_sec | Packets per second of `flow_duration` (0 if it is 0) | Yes |
 | down_up_ratio | Backward packets divided by forward packets (0 if there are no forward packets) | Yes |
 | fwd_header_size_tot | Total header bytes of the forward packets | Yes |
 | fwd_header_size_min | Smallest header of a forward packet, in bytes | Yes |
-| fwd_header_size_max | Largest header of a forward packet, in bytes | Yes |
+| fwd_header_size_max | Largest header of a forward packet, in bytes | No |
 | bwd_header_size_tot | Total header bytes of the backward packets | Yes |
 | bwd_header_size_min | Smallest header of a backward packet, in bytes | No |
 | bwd_header_size_max | Largest header of a backward packet, in bytes | No |
@@ -131,7 +137,7 @@ A gap of more than `active_timeout` between two packets is an idle period. Each 
 | fwd_iat.min, .max, .tot, .avg, .std | Statistics of the inter-arrival times between consecutive forward packets, in microseconds | Yes |
 | bwd_iat.min, .max, .tot, .avg, .std | Statistics of the inter-arrival times between consecutive backward packets, in microseconds | Yes |
 | flow_iat.min, .max, .tot, .avg, .std | Statistics of the inter-arrival times between consecutive packets, in microseconds (no `.tot` in CICFlowMeter) | Yes |
-| payload_bytes_per_second | Payload bytes per second of the connection's duration (0 if the duration is 0) | Yes |
+| payload_bytes_per_second | Payload bytes per second of `flow_duration` (0 if it is 0) | Yes |
 | fwd_subflow_pkts | Forward packets per subflow | Yes |
 | bwd_subflow_pkts | Backward packets per subflow | Yes |
 | fwd_subflow_bytes | Forward payload bytes per subflow | Yes |
@@ -140,14 +146,14 @@ A gap of more than `active_timeout` between two packets is an idle period. Each 
 | bwd_bulk_bytes | Payload bytes per backward bulk transmission | Yes |
 | fwd_bulk_packets | Data packets per forward bulk transmission | Yes |
 | bwd_bulk_packets | Data packets per backward bulk transmission | Yes |
-| fwd_bulk_rate | Payload bytes per second of forward bulk transmission | Yes |
-| bwd_bulk_rate | Payload bytes per second of backward bulk transmission | Yes |
-| active.min, .max, .tot, .avg, .std | Statistics of the active periods, in microseconds (no `.std` in CICFlowMeter) | Yes |
-| idle.min, .max, .tot, .avg, .std | Statistics of the idle periods, in microseconds (no `.std` in CICFlowMeter) | Yes |
+| fwd_bulk_rate | Payload bytes of the forward bulk transmissions per second of their total duration (0 if it is 0) | Yes |
+| bwd_bulk_rate | Payload bytes of the backward bulk transmissions per second of their total duration (0 if it is 0) | Yes |
+| active.min, .max, .tot, .avg, .std | Statistics of the active periods, in microseconds (no `.tot` in CICFlowMeter) | Yes |
+| idle.min, .max, .tot, .avg, .std | Statistics of the idle periods, in microseconds (no `.tot` in CICFlowMeter) | Yes |
 | fwd_init_window_size | TCP window of the first forward packet, as in the header (the window scale option is not applied) | Yes |
 | bwd_init_window_size | TCP window of the first backward packet, as in the header | Yes |
-| fwd_last_window_size | TCP window of the last forward packet, as in the header | Yes |
-| bwd_last_window_size | TCP window of the last backward packet, as in the header | Yes |
+| fwd_last_window_size | TCP window of the last forward packet, as in the header | No |
+| bwd_last_window_size | TCP window of the last backward packet, as in the header | No |
 
 ## Performance
 
@@ -155,9 +161,9 @@ FlowMeter handles every packet in Zeek's script language, so it adds to Zeek's o
 
 | | Run time | Memory |
 | --- | --- | --- |
-| Zeek alone | 4.8 s | 156 MB |
-| Zeek with FlowMeter | 19.4 s | 157 MB |
-| Zeek with FlowMeter, `-O ZAM` | 11.8 s | 304 MB |
+| Zeek alone | 4.9 s | 156 MB |
+| Zeek with FlowMeter | 21 s | 157 MB |
+| Zeek with FlowMeter, `-O ZAM` | 12 s | 306 MB |
 
 FlowMeter's memory per connection does not grow with the connection's packets. Zeek processes packets on one core; a [Zeek cluster](https://docs.zeek.org/en/current/cluster-setup.html) spreads connections over several.
 
