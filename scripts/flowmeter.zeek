@@ -335,8 +335,13 @@ const max_ip_offset = 256;
 # (an Ethernet frame check sequence, a capture device's timestamp) or ip_len is not
 # known (0), the header is looked for from the frame's start.
 function ip_header_offset(pkt: pcap_packet, p: pkt_hdr, ip_len: count): int {
-    if ( ip_len > 0 && pkt$len >= ip_len && ip_header_at(pkt$data, pkt$len - ip_len, p) )
-        return pkt$len - ip_len;
+    if ( ip_len > 0 && pkt$len >= ip_len ) {
+        if ( ip_header_at(pkt$data, pkt$len - ip_len, p) )
+            return pkt$len - ip_len;
+        # the most common trailer: a 4-byte Ethernet frame check sequence
+        if ( pkt$len >= ip_len + 4 && ip_header_at(pkt$data, pkt$len - ip_len - 4, p) )
+            return pkt$len - ip_len - 4;
+    }
 
     local off = 0;
     while ( off <= max_ip_offset && off < |pkt$data| ) {
