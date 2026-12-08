@@ -85,6 +85,10 @@ export {
     };
 }
 
+# IP protocol numbers
+const IPPROTO_ICMP = 1;
+const IPPROTO_ICMPV6 = 58;
+
 # TCP flag bits
 const FIN = 1;
 const SYN = 2;
@@ -239,6 +243,55 @@ function start_bulk(d: Direction, data_size: count) {
     d$run_time = 0.0;
 }
 
+# The size of the extension headers of an IPv6 packet, which its payload length
+# covers along with the transport header and payload.
+function ip6_extensions_size(ip6: ip6_hdr): count {
+    local size = 0;
+    for ( i in ip6$exts ) {
+        local e = ip6$exts[i];
+        if ( e?$hopopts )
+            size += (e$hopopts$len + 1) * 8;
+        else if ( e?$dstopts )
+            size += (e$dstopts$len + 1) * 8;
+        else if ( e?$routing )
+            size += (e$routing$len + 1) * 8;
+        else if ( e?$fragment )
+            size += 8;
+        else if ( e?$ah )
+            size += (e$ah$len + 2) * 4;
+        else if ( e?$mobility )
+            size += (e$mobility$len + 1) * 8;
+    }
+    return size;
+}
+
+# The transport protocol of a packet: IPv4's protocol field, or the next header of
+# IPv6's last extension header. After an ESP header it is ESP itself (50): what
+# follows is encrypted.
+function transport_proto(p: pkt_hdr): count {
+    if ( p?$ip )
+        return p$ip$p;
+
+    local n = |p$ip6$exts|;
+    if ( n == 0 )
+        return p$ip6$nxt;
+
+    local e = p$ip6$exts[n - 1];
+    if ( e?$hopopts )
+        return e$hopopts$nxt;
+    if ( e?$dstopts )
+        return e$dstopts$nxt;
+    if ( e?$routing )
+        return e$routing$nxt;
+    if ( e?$fragment )
+        return e$fragment$nxt;
+    if ( e?$ah )
+        return e$ah$nxt;
+    if ( e?$mobility )
+        return e$mobility$nxt;
+    return e$id;
+}
+
 redef record connection += {
     flowmeter: FlowMeter::State &optional;
 };
@@ -275,44 +328,33 @@ event new_packet(c: connection, p: pkt_hdr) {
 
     ++d$pkts;
 
-    # header size: the transport header (TCP header with options, 8 bytes for UDP and ICMP)
+    # the IP payload: what follows the IP header and, for IPv6, its extension headers
+    local ip_payload = 0;
+    if ( p?$ip6 ) {
+        local ext_size = ip6_extensions_size(p$ip6);
+        if ( p$ip6$len > ext_size )
+            ip_payload = p$ip6$len - ext_size;
+    }
+    else if ( p$ip$len > p$ip$hl )
+        ip_payload = p$ip$len - p$ip$hl;
+
+    # header size: the transport header (TCP header with options, 8 bytes for UDP and
+    # ICMP); the payload is the rest of the IP payload
+    local proto = transport_proto(p);
     local header_size = 0;
     if ( is_tcp )
         header_size = p$tcp$hl;
-    if ( p?$udp || p?$icmp )
+    else if ( p?$udp || proto == IPPROTO_ICMP || proto == IPPROTO_ICMPV6 )
         header_size = 8;
+    if ( header_size > ip_payload )
+        header_size = ip_payload;
+    local data_size = ip_payload - header_size;
 
     d$header_tot += header_size;
     if ( d$header_min > header_size || d$header_min == 0 )
         d$header_min = header_size;
     if ( d$header_max < header_size )
         d$header_max = header_size;
-
-    # payload size: the IP payload without the transport header
-    local data_size = 0;
-    if ( p?$ip6 ) {
-        # the IPv6 payload length also covers any extension headers before the
-        # transport header, so subtract those too
-        local ext_size = 0;
-        for ( i in p$ip6$exts ) {
-            local e = p$ip6$exts[i];
-            if ( e?$hopopts )
-                ext_size += (e$hopopts$len + 1) * 8;
-            else if ( e?$dstopts )
-                ext_size += (e$dstopts$len + 1) * 8;
-            else if ( e?$routing )
-                ext_size += (e$routing$len + 1) * 8;
-            else if ( e?$fragment )
-                ext_size += 8;
-            else if ( e?$ah )
-                ext_size += (e$ah$len + 2) * 4;
-            else if ( e?$mobility )
-                ext_size += (e$mobility$len + 1) * 8;
-        }
-        data_size = p$ip6$len - ext_size - header_size;
-    }
-    else
-        data_size = p$ip$len - p$ip$hl - header_size;
 
     add_value(d$payload, data_size);
     add_value(s$payload, data_size);
