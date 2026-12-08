@@ -1,0 +1,5 @@
+#! /usr/bin/env bash
+#
+# Replaces the #open and #close times of Zeek's ASCII logs, which change on every run.
+
+sed -E 's/^#(open|close)([[:space:]]+).*/#\1\2XXXX-XX-XX-XX-XX-XX/'
