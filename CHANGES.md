@@ -2,9 +2,10 @@
 
 ## 1.1.0 (2026-12-08)
 
-The columns of `flowmeter.log` are unchanged. Their values change for the
-connections each fix below describes, so features computed with earlier
-versions differ from this version's for those connections.
+Two columns are added at the end of `flowmeter.log`; the others are
+unchanged. Their values change for the connections each fix below describes,
+so features computed with earlier versions differ from this version's for
+those connections.
 
 ### Fixes
 
@@ -45,7 +46,7 @@ versions differ from this version's for those connections.
   counts, windows and bulk columns, for truncated TCP and UDP packets.
 - Packets with an IP length of 0, as captures on a host with segmentation
   offload show large segments, were counted with no payload, flags or
-  header. Their length is now taken from the capture, as Zeek does.
+  header. Their length is now taken from the capture, as Zeek does for IPv4.
   Affected: the same columns as for cut packets.
 - `flow_duration` was Zeek's connection duration, which leaves out the final
   ACK of a closed TCP connection and is negative when a timestamp goes back
@@ -60,12 +61,19 @@ versions differ from this version's for those connections.
 
 ### Other changes
 
+- New columns `fwd_pkts_not_in_conn` and `bwd_pkts_not_in_conn`: the packets
+  FlowMeter counts but `conn.log` leaves out, such as packets Zeek's analysis
+  rejected (invalid checksums without `-C`, malformed headers) and ICMP
+  packets the capture cut short. Subtracting them from `fwd_pkts_tot` and
+  `bwd_pkts_tot` gives `conn.log`'s packet counts.
 - A connection's state is kept on the connection record and its statistics
   as running values, so a connection's memory no longer grows with its
   packets. On a trace of 1.8 million packets, the time FlowMeter adds to
   Zeek's went from 26 s to 16 s.
 - Tests: a btest suite with synthetic traces, run by `zkg` when installing.
-- Zeek 8.0 or later is required; FlowMeter is tested with Zeek 8.0 and 9.0.
+- Zeek 8.0.5 or later is required; FlowMeter is tested with Zeek 8.0 and 9.0.
+  Earlier 8.0 releases miscount `conn.log`'s packets when Zeek flips a TCP
+  connection's originator and responder.
 - The README describes installation with `zkg` (#4), configuration, and the
   definitions of the features, including that a row is one Zeek connection
   and connections are not split by time (#2).
