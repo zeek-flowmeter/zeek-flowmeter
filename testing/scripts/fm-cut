@@ -1,0 +1,17 @@
+#! /usr/bin/env bash
+#
+# usage: fm-cut <flowmeter.log column>...
+#
+# Prints one line per connection: the connection's protocol and endpoints from
+# conn.log, then the given flowmeter.log columns, joined on uid and sorted, with a
+# header line. Run it in the directory holding both logs.
+
+set -euo pipefail
+
+tab=$'\t'
+zeek-cut uid proto id.orig_h id.orig_p id.resp_h id.resp_p < conn.log | sort > .fm-cut-conn
+zeek-cut uid "$@" < flowmeter.log | sort > .fm-cut-cols
+
+( IFS="$tab"; echo "proto${tab}orig_h${tab}orig_p${tab}resp_h${tab}resp_p${tab}$*" )
+join -t "$tab" .fm-cut-conn .fm-cut-cols | cut -f2- | sort
+rm -f .fm-cut-conn .fm-cut-cols

@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""Generate the small synthetic traces used by the FlowMeter tests.
+
+Every trace uses documentation addresses (192.0.2.0/24, 2001:db8::/32) and fixed
+timestamps, so the output is reproducible. Each function's docstring says what its
+trace contains and which values the tests expect from it.
+
+usage: generate.py [output-dir]      (default: the directory of this script)
+needs: scapy (only to regenerate the traces, not to run the tests)
+"""
+import os
+import struct
+import sys
+
+from scapy.layers.inet import ICMP, IP, TCP, UDP
+from scapy.layers.inet6 import (IPv6, ICMPv6EchoReply, ICMPv6EchoRequest,
+                                IPv6ExtHdrDestOpt, IPv6ExtHdrFragment,
+                                IPv6ExtHdrHopByHop, IPv6ExtHdrSegmentRouting)
+from scapy.layers.l2 import Ether
+from scapy.packet import Raw
+
+T0 = 1700000000  # 2023-11-14 22:13:20 UTC
+MAC_C, MAC_S = "02:00:00:00:00:01", "02:00:00:00:00:02"
+
+
+def write_pcap(path, records, snaplen=65535):
+    """records: (time in microseconds since T0, scapy packet); packets longer than
+    snaplen are written truncated, as a capture with that snaplen would be."""
+    with open(path, "wb") as f:
+        f.write(struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, snaplen, 1))
+        for usec, pkt in records:
+            raw = bytes(pkt)
+            cap = raw[:snaplen]
+            sec, us = divmod(usec, 1000000)
+            f.write(struct.pack("<IIII", T0 + sec, us, len(cap), len(raw)))
+            f.write(cap)
+
+
+class Conn:
+    """A TCP connection between a client and a server with correct sequence numbers."""
+
+    def __init__(self, ip, c, s, cport, sport):
+        self.ip, self.c, self.s, self.cport, self.sport = ip, c, s, cport, sport
+        self.seq = {True: 1000, False: 5000}  # True: client side
+
+    def pkt(self, from_client, flags, payload=b"", ip_kw=None, l3=None):
+        src, dst = (self.c, self.s) if from_client else (self.s, self.c)
+        sp, dp = (self.cport, self.sport) if from_client else (self.sport, self.cport)
+        seq = self.seq[from_client]
+        ack = self.seq[not from_client] if "A" in flags else 0
+        layer3 = l3 if l3 is not None else self.ip(src=src, dst=dst, **(ip_kw or {}))
+        p = Ether(src=MAC_C if from_client else MAC_S, dst=MAC_S if from_client else MAC_C) / \
+            layer3 / TCP(sport=sp, dport=dp, flags=flags, seq=seq, ack=ack, window=8192 if from_client else 16384)
+        if payload:
+            p = p / Raw(payload)
+        self.seq[from_client] += len(payload) + (1 if ("S" in flags or "F" in flags) else 0)
+        return p
+
+
+def handshake(cn, t, ecn=False):
+    return [(t, cn.pkt(True, "SEC" if ecn else "S")),
+            (t + 1000, cn.pkt(False, "SAE" if ecn else "SA")),
+            (t + 2000, cn.pkt(True, "A"))]
+
+
+def close(cn, t):
+    return [(t, cn.pkt(True, "FA")), (t + 1000, cn.pkt(False, "FA")), (t + 2000, cn.pkt(True, "A"))]
+
+
+def ecn_handshake():
+    """ECN negotiation: SYN with ECE+CWR, SYN-ACK with ECE. Expected CWR 1, ECE 2."""
+    cn = Conn(IP, "192.0.2.1", "192.0.2.2", 40000, 80)
+    r = handshake(cn, 0, ecn=True)
+    r += [(3000, cn.pkt(True, "PA", b"q" * 100)), (4000, cn.pkt(False, "PA", b"r" * 200))]
+    r += close(cn, 5000)
+    return r
+
+
+def ipv6_ext_headers():
+    """One connection per extension-header layout, each carrying 100 bytes from the
+    client and 200 from the server, plus UDP behind Destination Options."""
+    layouts = [
+        ("none", lambda: []),
+        ("dstopts", lambda: [IPv6ExtHdrDestOpt()]),
+        ("hopbyhop", lambda: [IPv6ExtHdrHopByHop()]),
+        ("hbh+dstopts", lambda: [IPv6ExtHdrHopByHop(), IPv6ExtHdrDestOpt()]),
+        ("segment-routing", lambda: None),  # built per direction below
+        ("atomic-fragment", lambda: [IPv6ExtHdrFragment(offset=0, m=0, id=7)]),
+    ]
+    r, t = [], 0
+    for i, (name, exts) in enumerate(layouts):
+        c, s = f"2001:db8::{i + 1}:1", f"2001:db8::{i + 1}:2"
+        cn = Conn(IPv6, c, s, 40000 + i, 80)
+
+        def l3(from_client):
+            src, dst = (c, s) if from_client else (s, c)
+            base = IPv6(src=src, dst=dst)
+            if name == "segment-routing":
+                return base / IPv6ExtHdrSegmentRouting(addresses=[dst], segleft=0)
+            for e in exts():
+                base = base / e
+            return base
+
+        for step, (fc, fl, pl) in enumerate([(True, "S", b""), (False, "SA", b""), (True, "A", b""),
+                                              (True, "PA", b"q" * 100), (False, "PA", b"r" * 200),
+                                              (True, "FA", b""), (False, "FA", b""), (True, "A", b"")]):
+            r.append((t + step * 1000, cn.pkt(fc, fl, pl, l3=l3(fc))))
+        t += 100000
+    # UDP behind Destination Options: 100 bytes out, 200 back
+    c, s = "2001:db8::99:1", "2001:db8::99:2"
+    r.append((t, Ether(src=MAC_C, dst=MAC_S) / IPv6(src=c, dst=s) / IPv6ExtHdrDestOpt() / UDP(sport=40099, dport=5000) / Raw(b"q" * 100)))
+    r.append((t + 1000, Ether(src=MAC_C, dst=MAC_S) / IPv6(src=s, dst=c) / IPv6ExtHdrDestOpt() / UDP(sport=5000, dport=40099) / Raw(b"r" * 200)))
+    return r
+
+
+def bulk():
+    """Bulk transfers (bulk_min_length 5, bulk_timeout 1 s).
+
+    A: server bulk of 10, client data, server bulk of 5, client data, close.
+       Two server bulks: 7.5 packets per bulk on average.
+    B: the server talks first: 5 data packets 10 ms apart, starting 0.5 s after its
+       SYN-ACK. One bulk lasting 40 ms.
+    C: client data packets 1.5 s apart with pure ACKs from the client in between:
+       no bulk, because two data packets are more than bulk_timeout apart.
+    """
+    r = []
+    a = Conn(IP, "192.0.2.10", "192.0.2.20", 40010, 80)
+    t = 0
+    r += handshake(a, t)
+    t = 10000
+    r += [(t + i * 10000, a.pkt(False, "A", b"x" * 1000)) for i in range(10)]
+    t += 100000
+    r.append((t, a.pkt(True, "PA", b"y" * 10)))
+    t += 10000
+    r += [(t + i * 10000, a.pkt(False, "A", b"x" * 500)) for i in range(5)]
+    t += 50000
+    r.append((t, a.pkt(True, "PA", b"y" * 10)))
+    r += close(a, t + 10000)
+
+    b = Conn(IP, "192.0.2.11", "192.0.2.21", 40011, 25)
+    t = 1000000
+    r += handshake(b, t)
+    t += 1000 + 500000
+    r += [(t + i * 10000, b.pkt(False, "PA", b"220 banner" + b"z" * 90)) for i in range(5)]
+    r += close(b, t + 100000)
+
+    c = Conn(IP, "192.0.2.12", "192.0.2.22", 40012, 80)
+    t = 2000000
+    r += handshake(c, t)
+    t += 10000
+    for i in range(5):
+        r.append((t + i * 1500000, c.pkt(True, "PA", b"d" * 100)))
+        r.append((t + i * 1500000 + 750000, c.pkt(True, "A")))
+    r += close(c, t + 5 * 1500000)
+    r.sort(key=lambda x: x[0])
+    return r
+
+
+def same_host():
+    """A connection between two ports of one host: 100 bytes from the client port,
+    200 from the server port."""
+    cn = Conn(IP, "192.0.2.30", "192.0.2.30", 40030, 8080)
+    r = handshake(cn, 0)
+    r += [(3000, cn.pkt(True, "PA", b"q" * 100)), (4000, cn.pkt(False, "PA", b"r" * 200))]
+    r += close(cn, 5000)
+    return r
+
+
+def flip():
+    """The capture starts at the server's SYN-ACK. The server port (9999) is not a
+    likely server port, so Zeek first takes the SYN-ACK sender as originator, then
+    flips the roles when the client's ACK arrives: the client is the originator in
+    conn.log and the SYN-ACK is a backward packet."""
+    cn = Conn(IP, "192.0.2.40", "192.0.2.41", 40040, 9999)
+    cn.seq[True] += 1  # the client's SYN was not captured
+    r = [(0, cn.pkt(False, "SA")), (1000, cn.pkt(True, "A")),
+         (2000, cn.pkt(True, "PA", b"q" * 100)), (3000, cn.pkt(False, "PA", b"r" * 200))]
+    r += close(cn, 4000)
+    return r
+
+
+def truncated():
+    """Captured with a 96-byte snaplen: TCP with ECN, UDP and IPv6 TCP. Headers are
+    complete in the capture, payloads are cut."""
+    r = []
+    cn = Conn(IP, "192.0.2.50", "192.0.2.51", 40050, 80)
+    r += handshake(cn, 0, ecn=True)
+    r += [(3000, cn.pkt(True, "PA", b"q" * 100, ip_kw={"tos": 2})),
+          (4000, cn.pkt(False, "PAC", b"r" * 200, ip_kw={"tos": 2}))]
+    r += close(cn, 5000)
+    r += [(10000, Ether(src=MAC_C, dst=MAC_S) / IP(src="192.0.2.52", dst="192.0.2.53") / UDP(sport=40052, dport=53) / Raw(b"u" * 300)),
+          (11000, Ether(src=MAC_C, dst=MAC_S) / IP(src="192.0.2.53", dst="192.0.2.52") / UDP(sport=53, dport=40052) / Raw(b"v" * 400))]
+    c6 = Conn(IPv6, "2001:db8::50:1", "2001:db8::50:2", 40054, 443)
+    r += handshake(c6, 20000)
+    r += [(23000, c6.pkt(True, "PA", b"q" * 100)), (24000, c6.pkt(False, "PA", b"r" * 200))]
+    r += close(c6, 25000)
+    return r
+
+
+def icmp_short():
+    """ICMP echoes with 0, 4 and 56 data bytes (IPv4) and 0 and 56 (IPv6). The ICMP
+    header is 8 bytes in every case."""
+    r, t = [], 0
+    for i, size in enumerate((0, 4, 56)):
+        c, s = f"192.0.2.6{i}", "192.0.2.70"
+        r.append((t, Ether(src=MAC_C, dst=MAC_S) / IP(src=c, dst=s) / ICMP(type=8, id=i + 1, seq=1) / Raw(b"p" * size)))
+        r.append((t + 1000, Ether(src=MAC_C, dst=MAC_S) / IP(src=s, dst=c) / ICMP(type=0, id=i + 1, seq=1) / Raw(b"p" * size)))
+        t += 10000
+    for i, size in enumerate((0, 56)):
+        c, s = f"2001:db8::60:{i + 1}", "2001:db8::70:1"
+        r.append((t, Ether(src=MAC_C, dst=MAC_S) / IPv6(src=c, dst=s) / ICMPv6EchoRequest(id=i + 1, seq=1, data=b"p" * size)))
+        r.append((t + 1000, Ether(src=MAC_C, dst=MAC_S) / IPv6(src=s, dst=c) / ICMPv6EchoReply(id=i + 1, seq=1, data=b"p" * size)))
+        t += 10000
+    return r
+
+
+def timing():
+    """UDP packets at 0, 0.5, 2.0, 8.0 and 8.2 s: subflows start after the 1.5 s and
+    6 s gaps (3 subflows); the 6 s gap is the only idle period; two active periods of
+    2.0 s and 0.2 s."""
+    c, s = "192.0.2.80", "192.0.2.81"
+    r = []
+    for usec, fwd in ((0, True), (500000, False), (2000000, True), (8000000, False), (8200000, True)):
+        src, dst = (c, s) if fwd else (s, c)
+        sp, dp = (40080, 9000) if fwd else (9000, 40080)
+        r.append((usec, Ether(src=MAC_C, dst=MAC_S) / IP(src=src, dst=dst) / UDP(sport=sp, dport=dp) / Raw(b"t" * 50)))
+    return r
+
+
+TRACES = {
+    "ecn-handshake.pcap": (ecn_handshake, 65535),
+    "ipv6-ext-headers.pcap": (ipv6_ext_headers, 65535),
+    "bulk.pcap": (bulk, 65535),
+    "same-host.pcap": (same_host, 65535),
+    "flip.pcap": (flip, 65535),
+    "truncated.pcap": (truncated, 96),
+    "icmp-short.pcap": (icmp_short, 65535),
+    "timing.pcap": (timing, 65535),
+}
+
+
+def main():
+    out = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.abspath(__file__))
+    os.makedirs(out, exist_ok=True)
+    for name, (fn, snaplen) in TRACES.items():
+        write_pcap(os.path.join(out, name), fn(), snaplen)
+        print(name)
+
+
+if __name__ == "__main__":
+    main()
