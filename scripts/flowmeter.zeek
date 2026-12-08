@@ -5,7 +5,7 @@
 module FlowMeter;
 
 export {
-    # Create an ID for the new Log stream
+    ## The flowmeter.log stream.
     redef enum Log::ID += { LOG };
 
     ## The maximal inter-arrival time between two packets of a subflow; a longer gap
@@ -22,7 +22,8 @@ export {
     ## The minimal number of data packets in a bulk transmission.
     const bulk_min_length = 5 &redef;
 
-    # define a record to hold all the calculate statistical values of a vector
+    ## Statistics of a series of values: minimum, maximum, total, mean and sample
+    ## standard deviation (n - 1). All are 0 for an empty series.
     type statistics_info: record {
         min: double &log;
         max: double &log;
@@ -31,7 +32,8 @@ export {
         std: double &log;
     };
 
-    # Define the datarecord which should be saved to the Log File
+    ## The columns of flowmeter.log, one row per connection. The README defines
+    ## each column; fwd is the originator's side and bwd the responder's.
     type Features: record {
         uid:               string  &log;
         flow_duration:     interval &log;
