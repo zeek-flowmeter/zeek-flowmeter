@@ -1,6 +1,6 @@
 # Changes
 
-## 1.1.0 (unreleased)
+## 1.1.0 (2026-12-08)
 
 The columns of `flowmeter.log` are unchanged. Their values change for the
 connections each fix below describes, so features computed with earlier
