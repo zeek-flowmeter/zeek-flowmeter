@@ -209,14 +209,17 @@ function new_state(): State {
                  $new_active_phase=T, $previous_was_fwd=F);
 }
 
-# If the possible bulk transmission in progress has enough packets, count it.
-function count_bulk(d: Direction) {
+# The possible bulk transmission in progress ends: count it if it has enough packets.
+function end_bulk(d: Direction) {
     if ( d$run_pkts >= bulk_min_length ) {
         ++d$bulk_count;
         d$bulk_pkts += d$run_pkts;
         d$bulk_bytes += d$run_bytes;
         d$bulk_time += d$run_time;
     }
+    d$run_pkts = 0;
+    d$run_bytes = 0;
+    d$run_time = 0.0;
 }
 
 # Start a possible bulk transmission with this data packet.
@@ -374,13 +377,13 @@ event new_packet(c: connection, p: pkt_hdr) {
                 d$run_time += |iat_dir|;
             }
             else {
-                count_bulk(d);
+                end_bulk(d);
                 start_bulk(d, data_size);
             }
         }
         else {
             # the other side sent the previous data packet, which ends its bulk
-            count_bulk(other);
+            end_bulk(other);
             start_bulk(d, data_size);
         }
         s$previous_was_fwd = is_fwd;
@@ -399,8 +402,8 @@ event connection_state_remove(c: connection) {
     local bwd = s$bwd;
 
     # the last data packets may have been a bulk transmission
-    count_bulk(fwd);
-    count_bulk(bwd);
+    end_bulk(fwd);
+    end_bulk(bwd);
 
     if ( s$in_active )
         add_value(s$active, s$active_now);
