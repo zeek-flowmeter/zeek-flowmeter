@@ -24,16 +24,31 @@ MAC_C, MAC_S = "02:00:00:00:00:01", "02:00:00:00:00:02"
 
 
 def write_pcap(path, records, snaplen=65535):
-    """records: (time in microseconds since T0, scapy packet); packets longer than
-    snaplen are written truncated, as a capture with that snaplen would be."""
+    """records: (time in microseconds since T0, packet[, options]), where a packet is
+    a scapy packet or its bytes. Packets longer than snaplen are written truncated,
+    as a capture with that snaplen would be. Options: "snaplen" cuts this packet
+    only; "trailer" adds bytes after the packet, as some capture devices do."""
     with open(path, "wb") as f:
         f.write(struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, snaplen, 1))
-        for usec, pkt in records:
-            raw = bytes(pkt)
-            cap = raw[:snaplen]
+        for rec in records:
+            usec, pkt = rec[0], rec[1]
+            opts = rec[2] if len(rec) > 2 else {}
+            raw = bytes(pkt) + opts.get("trailer", b"")
+            cap = raw[:min(snaplen, opts.get("snaplen", snaplen))]
             sec, us = divmod(usec, 1000000)
             f.write(struct.pack("<IIII", T0 + sec, us, len(cap), len(raw)))
             f.write(cap)
+
+
+def zero_ip_length(pkt):
+    """The bytes of an Ethernet frame with the IP length field set to 0, as captures
+    on a host with TCP segmentation offload show large segments."""
+    raw = bytearray(bytes(pkt))
+    if raw[14] >> 4 == 4:
+        raw[16:18] = b"\x00\x00"  # IPv4 total length
+    else:
+        raw[18:20] = b"\x00\x00"  # IPv6 payload length
+    return bytes(raw)
 
 
 class Conn:
@@ -227,6 +242,73 @@ def timing():
     return r
 
 
+def ip_length_zero():
+    """Segmentation offload: the client's three 1000-byte data segments have an IP
+    length of 0, over IPv4 and over IPv6. Zeek (with -C) takes the length from the
+    capture. Expected per connection: 3000 payload bytes forward, 200 backward, 3
+    forward PSH flags, and every packet's TCP header."""
+    r = []
+    for i, (ip, c, s) in enumerate(((IP, "192.0.2.100", "192.0.2.101"),
+                                    (IPv6, "2001:db8::100:1", "2001:db8::100:2"))):
+        cn = Conn(ip, c, s, 40100 + i, 80)
+        t = i * 100000
+        r += handshake(cn, t)
+        for k in range(3):
+            r.append((t + 3000 + k * 1000, zero_ip_length(cn.pkt(True, "PA", b"q" * 1000))))
+        r += [(t + 6000, cn.pkt(False, "A")), (t + 7000, cn.pkt(False, "PA", b"r" * 200))]
+        r += close(cn, t + 8000)
+    return r
+
+
+def trailer():
+    """A capture with a 96-byte snaplen whose frames end with an 8-byte trailer, as some
+    capture devices add: 100 bytes forward, 200 backward, every TCP header complete."""
+    cn = Conn(IP, "192.0.2.110", "192.0.2.111", 40110, 80)
+    r = handshake(cn, 0)
+    r += [(3000, cn.pkt(True, "PA", b"q" * 100)), (4000, cn.pkt(False, "PA", b"r" * 200))]
+    r += close(cn, 5000)
+    return [(usec, pkt, {"trailer": b"TRAILER!"}) for usec, pkt in r]
+
+
+def tcp_header_bad():
+    """Two bad client data packets. The first is cut 6 bytes into its TCP header: Zeek
+    drops it, and it is in neither conn.log nor flowmeter.log. The second has a TCP
+    data offset of 0: Zeek reports a 0-byte TCP header, so the forward header minimum
+    is 0 and its 20 header bytes count as payload (100 + 20)."""
+    cn = Conn(IP, "192.0.2.115", "192.0.2.116", 40115, 80)
+    r = handshake(cn, 0)
+    r.append((3000, cn.pkt(True, "PA", b"q" * 100), {"snaplen": 40}))
+    bad = cn.pkt(True, "PA", b"q" * 100)
+    bad[TCP].dataofs = 0
+    r += [(4000, bad), (5000, cn.pkt(False, "PA", b"r" * 200))]
+    r += close(cn, 6000)
+    return r
+
+
+def same_host_icmp():
+    """Echo requests and replies from a host to itself: two with 56 data bytes and one
+    with none. Zeek tells the sides apart by the message type: 3 requests forward,
+    3 replies backward."""
+    h = "192.0.2.120"
+    r = []
+    for k, size in enumerate((56, 56, 0)):
+        r.append((k * 10000, Ether(src=MAC_C, dst=MAC_S) / IP(src=h, dst=h) / ICMP(type=8, id=1, seq=k) / Raw(b"p" * size)))
+        r.append((k * 10000 + 1000, Ether(src=MAC_C, dst=MAC_S) / IP(src=h, dst=h) / ICMP(type=0, id=1, seq=k) / Raw(b"p" * size)))
+    return r
+
+
+def out_of_order():
+    """UDP packets stamped 3.0, 3.1 and 2.0 s: the last one goes back in time. Zeek's
+    network time does not, so the flow lasts 0.1 s, with gaps of 0.1 s and 0."""
+    c, s = "192.0.2.125", "192.0.2.126"
+    r = []
+    for usec, fwd in ((3000000, True), (3100000, False), (2000000, True)):
+        src, dst = (c, s) if fwd else (s, c)
+        sp, dp = (40125, 9000) if fwd else (9000, 40125)
+        r.append((usec, Ether(src=MAC_C, dst=MAC_S) / IP(src=src, dst=dst) / UDP(sport=sp, dport=dp) / Raw(b"o" * 20)))
+    return r
+
+
 TRACES = {
     "ecn-handshake.pcap": (ecn_handshake, 65535),
     "ipv6-ext-headers.pcap": (ipv6_ext_headers, 65535),
@@ -236,6 +318,11 @@ TRACES = {
     "truncated.pcap": (truncated, 96),
     "icmp-short.pcap": (icmp_short, 65535),
     "timing.pcap": (timing, 65535),
+    "ip-length-zero.pcap": (ip_length_zero, 65535),
+    "trailer.pcap": (trailer, 96),
+    "tcp-header-bad.pcap": (tcp_header_bad, 65535),
+    "same-host-icmp.pcap": (same_host_icmp, 65535),
+    "out-of-order.pcap": (out_of_order, 65535),
 }
 
 
