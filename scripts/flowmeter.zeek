@@ -343,6 +343,17 @@ function ip_header_offset(pkt: pcap_packet, p: pkt_hdr, ip_len: count): int {
     return -1;
 }
 
+# The length of a packet's IP datagram when its IP header gives 0, as captures on a
+# host with TCP segmentation offload show large segments: as Zeek does, the captured
+# bytes from the IP header on. 0 if the IP header is not found.
+function frame_ip_len(p: pkt_hdr): count {
+    local pkt = get_current_packet();
+    local off = ip_header_offset(pkt, p, 0);
+    if ( off < 0 )
+        return 0;
+    return pkt$caplen - int_to_count(off);
+}
+
 # Zeek fills in pkt_hdr's tcp and udp records only when the capture holds the whole
 # packet. For a packet cut short by the capture's snaplen, this reads the TCP or UDP
 # header from the captured bytes, as far as they hold it. The IP datagram is ip_len
@@ -378,21 +389,19 @@ event zeek_init() &priority=5 {
 event new_packet(c: connection, p: pkt_hdr) {
     local now = network_time();
 
-    # the IP datagram's length and its payload: what follows the IP header and, for
-    # IPv6, its extension headers
+    # the IP datagram's length, where its transport header starts, and its payload:
+    # what follows the IP header and, for IPv6, its extension headers
     local ip_len = 0;
-    local ip_payload = 0;
+    local l4_off = 0;
     if ( p?$ip6 ) {
-        ip_len = 40 + p$ip6$len;
-        local ext_size = ip6_extensions_size(p$ip6);
-        if ( p$ip6$len > ext_size )
-            ip_payload = p$ip6$len - ext_size;
+        l4_off = 40 + ip6_extensions_size(p$ip6);
+        ip_len = p$ip6$len > 0 ? 40 + p$ip6$len : frame_ip_len(p);
     }
     else {
-        ip_len = p$ip$len;
-        if ( p$ip$len > p$ip$hl )
-            ip_payload = p$ip$len - p$ip$hl;
+        l4_off = p$ip$hl;
+        ip_len = p$ip$len > 0 ? p$ip$len : frame_ip_len(p);
     }
+    local ip_payload = ip_len > l4_off ? ip_len - l4_off : 0;
     local proto = p?$tcp ? IPPROTO_TCP : ( p?$udp ? IPPROTO_UDP : transport_proto(p) );
 
     # the transport header: from pkt_hdr, or from the captured bytes when the capture
@@ -416,7 +425,7 @@ event new_packet(c: connection, p: pkt_hdr) {
         sport = port_to_count(p$udp$sport);
     }
     else if ( proto == IPPROTO_TCP || proto == IPPROTO_UDP ) {
-        local h = captured_header(p, proto, ip_len, ip_len - ip_payload);
+        local h = captured_header(p, proto, ip_len, l4_off);
         if ( h?$sport ) {
             has_port = T;
             sport = h$sport;
