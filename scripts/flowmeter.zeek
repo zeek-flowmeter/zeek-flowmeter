@@ -198,15 +198,15 @@ type State: record {
     in_active: bool;
     # the next inter-arrival time below active_timeout starts a new active period
     new_active_phase: bool;
-    # the direction of the last data packet
-    previous_was_fwd: bool;
+    # the direction of the last data packet, unset before the first one
+    last_data_fwd: bool &optional;
 };
 
 function new_state(): State {
     return State($fwd=new_direction(), $bwd=new_direction(), $payload=new_running(), $iat=new_running(),
                  $fin=0, $syn=0, $rst=0, $ack=0, $ece=0, $cwr=0, $subflows=1,
                  $active=new_running(), $idle=new_running(), $active_now=0.0, $in_active=F,
-                 $new_active_phase=T, $previous_was_fwd=F);
+                 $new_active_phase=T);
 }
 
 # The possible bulk transmission in progress ends: count it if it has enough packets.
@@ -369,7 +369,7 @@ event new_packet(c: connection, p: pkt_hdr) {
     # bulk transmissions: consecutive data packets from one side
     if ( data_size > 0 ) {
         local other = is_fwd ? s$bwd : s$fwd;
-        if ( s$previous_was_fwd == is_fwd ) {
+        if ( s?$last_data_fwd && s$last_data_fwd == is_fwd ) {
             # the previous data packet came from the same side
             if ( have_iat_dir && iat_dir < bulk_timeout ) {
                 ++d$run_pkts;
@@ -382,11 +382,13 @@ event new_packet(c: connection, p: pkt_hdr) {
             }
         }
         else {
-            # the other side sent the previous data packet, which ends its bulk
-            end_bulk(other);
+            # the first data packet, or the other side sent the previous one, which
+            # ends its bulk
+            if ( s?$last_data_fwd )
+                end_bulk(other);
             start_bulk(d, data_size);
         }
-        s$previous_was_fwd = is_fwd;
+        s$last_data_fwd = is_fwd;
     }
 
     d$last_time = now;
