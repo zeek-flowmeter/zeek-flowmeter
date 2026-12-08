@@ -177,9 +177,17 @@ function new_direction(): Direction {
 }
 
 # The state of a connection, kept on the connection record while it lives.
+#
+# Packets are counted per endpoint: a is the sender of the first packet, b the other
+# side. Zeek may flip the originator and responder roles after packets were seen,
+# so which endpoint is forward is decided when the connection ends, from its final
+# roles.
 type State: record {
-    fwd: Direction;
-    bwd: Direction;
+    a: Direction;
+    b: Direction;
+    # endpoint a: address, and port if the protocol has ports
+    a_addr: addr;
+    a_port: count &optional;
     # payload bytes per packet, both directions
     payload: Running;
     # inter-arrival times between packets of either direction, in microseconds
@@ -199,12 +207,13 @@ type State: record {
     in_active: bool;
     # the next inter-arrival time below active_timeout starts a new active period
     new_active_phase: bool;
-    # the direction of the last data packet, unset before the first one
-    last_data_fwd: bool &optional;
+    # whether endpoint a sent the last data packet, unset before the first one
+    last_data_a: bool &optional;
 };
 
-function new_state(): State {
-    return State($fwd=new_direction(), $bwd=new_direction(), $payload=new_running(), $iat=new_running(),
+function new_state(a_addr: addr): State {
+    return State($a=new_direction(), $b=new_direction(), $a_addr=a_addr,
+                 $payload=new_running(), $iat=new_running(),
                  $fin=0, $syn=0, $rst=0, $ack=0, $ece=0, $cwr=0, $subflows=1,
                  $active=new_running(), $idle=new_running(), $active_now=0.0, $in_active=F,
                  $new_active_phase=T);
@@ -240,14 +249,28 @@ event zeek_init() &priority=5 {
 
 # update the measures for each new packet
 event new_packet(c: connection, p: pkt_hdr) {
-    if ( ! c?$flowmeter )
-        c$flowmeter = new_state();
-
-    local s = c$flowmeter;
     local now = network_time();
 
-    local is_fwd = (p?$ip && p$ip$src == c$id$orig_h || p?$ip6 && p$ip6$src == c$id$orig_h);
-    local d = is_fwd ? s$fwd : s$bwd;
+    # the sending endpoint: its address, and its port for TCP and UDP
+    local src = p?$ip ? p$ip$src : p$ip6$src;
+    local has_port = T;
+    local sport = 0;
+    if ( p?$tcp )
+        sport = port_to_count(p$tcp$sport);
+    else if ( p?$udp )
+        sport = port_to_count(p$udp$sport);
+    else
+        has_port = F;
+
+    if ( ! c?$flowmeter ) {
+        c$flowmeter = new_state(src);
+        if ( has_port )
+            c$flowmeter$a_port = sport;
+    }
+
+    local s = c$flowmeter;
+    local from_a = src == s$a_addr && ( ! has_port || ! s?$a_port || sport == s$a_port );
+    local d = from_a ? s$a : s$b;
     local is_tcp = p?$tcp;
 
     ++d$pkts;
@@ -323,14 +346,14 @@ event new_packet(c: connection, p: pkt_hdr) {
     # packet in either direction
     local have_iat = F;
     local iat_flow = 0 sec;
-    if ( s$fwd?$last_time ) {
-        iat_flow = now - s$fwd$last_time;
+    if ( s$a?$last_time ) {
+        iat_flow = now - s$a$last_time;
         have_iat = T;
     }
-    if ( s$bwd?$last_time ) {
-        local iat_bwd = now - s$bwd$last_time;
-        if ( ! have_iat || iat_bwd < iat_flow )
-            iat_flow = iat_bwd;
+    if ( s$b?$last_time ) {
+        local iat_b = now - s$b$last_time;
+        if ( ! have_iat || iat_b < iat_flow )
+            iat_flow = iat_b;
         have_iat = T;
     }
     local have_iat_dir = d?$last_time;
@@ -370,8 +393,8 @@ event new_packet(c: connection, p: pkt_hdr) {
     # bulk transmissions: consecutive data packets from one side, each less than
     # bulk_timeout after the previous one
     if ( data_size > 0 ) {
-        local other = is_fwd ? s$bwd : s$fwd;
-        if ( s?$last_data_fwd && s$last_data_fwd == is_fwd ) {
+        local other = from_a ? s$b : s$a;
+        if ( s?$last_data_a && s$last_data_a == from_a ) {
             # the previous data packet came from the same side
             local data_gap = now - d$last_data_time;
             if ( data_gap < bulk_timeout ) {
@@ -387,11 +410,11 @@ event new_packet(c: connection, p: pkt_hdr) {
         else {
             # the first data packet, or the other side sent the previous one, which
             # ends its bulk
-            if ( s?$last_data_fwd )
+            if ( s?$last_data_a )
                 end_bulk(other);
             start_bulk(d, data_size);
         }
-        s$last_data_fwd = is_fwd;
+        s$last_data_a = from_a;
         d$last_data_time = now;
     }
 
@@ -404,8 +427,15 @@ event connection_state_remove(c: connection) {
         return;
 
     local s = c$flowmeter;
-    local fwd = s$fwd;
-    local bwd = s$bwd;
+
+    # forward is the originator's side, by the connection's final roles: endpoint a
+    # is the originator if it has the originator's address and, for TCP and UDP, its
+    # port (for other protocols, Zeek's connection ports are ICMP types and codes)
+    local a_is_orig = s$a_addr == c$id$orig_h;
+    if ( s?$a_port && ( is_tcp_port(c$id$orig_p) || is_udp_port(c$id$orig_p) ) )
+        a_is_orig = a_is_orig && s$a_port == port_to_count(c$id$orig_p);
+    local fwd = a_is_orig ? s$a : s$b;
+    local bwd = a_is_orig ? s$b : s$a;
 
     # the last data packets may have been a bulk transmission
     end_bulk(fwd);
