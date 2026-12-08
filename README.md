@@ -175,6 +175,10 @@ The tests use [btest](https://github.com/zeek/btest), which comes with Zeek, and
 
     cd testing && btest
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## License
 
 Zeek FlowMeter is released under the [MIT License](https://opensource.org/licenses/MIT).
