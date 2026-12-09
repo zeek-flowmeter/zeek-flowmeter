@@ -6,6 +6,7 @@ flip-retransmit.pcap ok
 flip.pcap ok
 icmp-cut.pcap ok
 icmp-short.pcap ok
+interleaved.pcap ok
 ip-length-zero.pcap ok
 ipv6-ext-headers.pcap ok
 out-of-order.pcap ok

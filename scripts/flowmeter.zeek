@@ -408,7 +408,15 @@ event zeek_init() &priority=5 {
 
 # update the measures for each new packet
 event new_packet(c: connection, p: pkt_hdr) {
-    local now = network_time();
+    # The packet's own time. network_time() is the latest time of any packet so far,
+    # since Zeek never sets it back: a packet stamped earlier than one of another
+    # connection would take that connection's time. Within a connection, time still
+    # never goes back: a packet stamped earlier than the connection's last one
+    # takes that time, so gaps and durations are never negative.
+    local pkt = get_current_packet();
+    local now = pkt$ts_sec > 0 ? double_to_time(pkt$ts_sec + pkt$ts_usec / 1000000.0) : network_time();
+    if ( c?$flowmeter && now < c$flowmeter$last_time )
+        now = c$flowmeter$last_time;
 
     # the IP datagram's length, where its transport header starts, and its payload:
     # what follows the IP header and, for IPv6, its extension headers
