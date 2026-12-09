@@ -12,9 +12,11 @@ FlowMeter needs Zeek 8.0.5 or later; it is tested with Zeek 8.0 and 9.0. Earlier
 
 ### Zeek package manager
 
-    zkg install https://github.com/zeek-flowmeter/zeek-flowmeter
+FlowMeter is in Zeek's package source:
 
-`zkg` runs the package's tests before installing it.
+    zkg install zeek-flowmeter
+
+`zkg` checks the Zeek version and runs the package's tests before installing it.
 
 To install from a local clone, clone the repository anywhere except Zeek's site directory (`zeek-config --site_dir`) and give `zkg` its path:
 
