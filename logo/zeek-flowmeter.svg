@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>zeek-flowmeter</title>
+  <rect width="512" height="512" fill="#111827"/>
+  <!-- forward packets -->
+  <g fill="#22D3EE" stroke="#22D3EE" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M89.6 202.3H384.8" stroke-width="7.2" stroke-opacity="0.3"/>
+    <circle cx="112.8" cy="202.3" r="9.8" stroke="none"/>
+    <circle cx="184.4" cy="202.3" r="13.4" stroke="none"/>
+    <circle cx="256" cy="202.3" r="17" stroke="none"/>
+    <circle cx="327.6" cy="202.3" r="20.6" stroke="none"/>
+    <path d="M381.3 166.5L417 202.3L381.3 238.1" fill="none" stroke-width="17.9"/>
+  </g>
+  <!-- backward packets -->
+  <g fill="#FBBF24" stroke="#FBBF24" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M422.4 309.7H127.2" stroke-width="7.2" stroke-opacity="0.3"/>
+    <circle cx="399.2" cy="309.7" r="9.8" stroke="none"/>
+    <circle cx="327.6" cy="309.7" r="13.4" stroke="none"/>
+    <circle cx="256" cy="309.7" r="17" stroke="none"/>
+    <circle cx="184.4" cy="309.7" r="20.6" stroke="none"/>
+    <path d="M130.7 273.9L95 309.7L130.7 345.5" fill="none" stroke-width="17.9"/>
+  </g>
+</svg>
