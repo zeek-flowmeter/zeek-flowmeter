@@ -177,13 +177,15 @@ FlowMeter handles every packet in Zeek's script language, so it adds to Zeek's o
 
 FlowMeter's memory per connection does not grow with the connection's packets. Zeek processes packets on one core; a [Zeek cluster](https://docs.zeek.org/en/current/cluster-setup.html) spreads connections over several.
 
-For higher volumes, [Flow::Meter](https://github.com/ppietikainen/zeek-flowmeter-native) is an independent compiled Zeek plugin with the same features, a profile that follows FlowMeter's definitions, and a smaller overhead.
+For higher volumes, [Flow::Meter](https://github.com/ouspg/zeek-flowmeter-native) is an independent compiled Zeek plugin with the same features, a profile that follows FlowMeter's definitions, and a smaller overhead.
 
 ## Tests
 
 The tests use [btest](https://github.com/zeek/btest), which comes with Zeek, and small synthetic traces in `testing/Traces` (`generate.py` there makes them and says what each contains):
 
     cd testing && btest
+
+FlowMeter is also compared with [Flow::Meter](https://github.com/ouspg/zeek-flowmeter-native), Pekka Pietikäinen's native Zeek plugin, which computes the same features independently.
 
 ## Contributing
 
