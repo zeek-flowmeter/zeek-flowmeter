@@ -11,8 +11,9 @@
   order. It now takes its own timestamp. Within a connection, time still never
   goes back, as before. This shows in captures merged from several links or
   interfaces, where packets of different connections are slightly out of time
-  order. Affected, for those connections: `flow_duration`, `*_iat`, `active`,
-  `idle`, `*_subflow_*`, the bulk columns and the per-second rates.
+  order. Affected, for those connections: `flow_duration`, `*_iat.*`,
+  `active.*`, `idle.*`, `*_subflow_*`, the bulk columns and the per-second
+  rates. (#11, Pekka Pietikäinen)
 
 ## 1.1.0 (2026-12-08)
 

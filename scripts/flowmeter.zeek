@@ -413,8 +413,11 @@ event new_packet(c: connection, p: pkt_hdr) {
     # connection would take that connection's time. Within a connection, time still
     # never goes back: a packet stamped earlier than the connection's last one
     # takes that time, so gaps and durations are never negative.
-    local pkt = get_current_packet();
-    local now = pkt$ts_sec > 0 ? double_to_time(pkt$ts_sec + pkt$ts_usec / 1000000.0) : network_time();
+    # get_current_packet_ts() is 0 only when no packet is being processed, which does
+    # not happen in this event; network time stands in should that change.
+    local now = get_current_packet_ts();
+    if ( time_to_double(now) == 0.0 )
+        now = network_time();
     if ( c?$flowmeter && now < c$flowmeter$last_time )
         now = c$flowmeter$last_time;
 
@@ -637,8 +640,8 @@ event connection_state_remove(c: connection) {
     local payload_bwd = statistics(bwd$payload);
     local payload_flow = statistics(s$payload);
 
-    # the duration: from the first to the last packet, by network time, which never
-    # goes backwards; rates are 0 for connections of duration 0
+    # the duration: from the first to the last packet, by the packets' times, which
+    # never go backwards within a connection; rates are 0 for connections of duration 0
     local duration = s$last_time - s$first_time;
     local fwd_pkts_per_sec = 0.0;
     local bwd_pkts_per_sec = 0.0;

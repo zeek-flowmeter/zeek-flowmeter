@@ -299,8 +299,9 @@ def same_host_icmp():
 
 
 def out_of_order():
-    """UDP packets stamped 3.0, 3.1 and 2.0 s: the last one goes back in time. Zeek's
-    network time does not, so the flow lasts 0.1 s, with gaps of 0.1 s and 0."""
+    """UDP packets stamped 3.0, 3.1 and 2.0 s: the last one goes back in time. Time
+    does not go back within a connection, so the flow lasts 0.1 s, with gaps of 0.1 s
+    and 0."""
     c, s = "192.0.2.125", "192.0.2.126"
     r = []
     for usec, fwd in ((3000000, True), (3100000, False), (2000000, True)):
@@ -308,7 +309,6 @@ def out_of_order():
         sp, dp = (40125, 9000) if fwd else (9000, 40125)
         r.append((usec, Ether(src=MAC_C, dst=MAC_S) / IP(src=src, dst=dst) / UDP(sport=sp, dport=dp) / Raw(b"o" * 20)))
     return r
-
 
 
 def interleaved():
