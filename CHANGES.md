@@ -1,6 +1,10 @@
 # Changes
 
-## Unreleased
+## 1.1.1 (2026-12-11)
+
+The columns are unchanged. Their values change for the connections each fix
+below describes, so features computed with earlier versions differ from this
+version's for those connections.
 
 ### Fixes
 
