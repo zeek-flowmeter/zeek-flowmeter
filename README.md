@@ -107,7 +107,7 @@ A bulk transmission is a run of at least `bulk_min_length` data packets from one
 
 ### Active and idle periods
 
-A gap of more than `active_timeout` between two packets is an idle period. Each run of packets between idle periods is an active period, lasting from its first to its last packet; a run that lasts 0, as a single packet or packets with the same timestamp do, has no active period. A connection without such gaps has one active period lasting its whole duration.
+A gap of more than `active_timeout` between two packets is an idle period. Each run of packets between idle periods is an active period, lasting from its first to its last packet; a run that lasts 0, as a single packet or packets with the same timestamp do, has no active period. A connection without such gaps has one active period lasting its whole duration. Unlike FlowMeter, CICFlowMeter leaves out each flow's last active period, as the call that would add it is commented out in its code, so it reports no active period for a flow without idle periods.
 
 ## flowmeter.log
 
@@ -156,7 +156,7 @@ A gap of more than `active_timeout` between two packets is an idle period. Each 
 | bwd_bulk_packets | Data packets per backward bulk transmission | Yes |
 | fwd_bulk_rate | Payload bytes of the forward bulk transmissions per second of their total duration (0 if it is 0) | Yes |
 | bwd_bulk_rate | Payload bytes of the backward bulk transmissions per second of their total duration (0 if it is 0) | Yes |
-| active.min, .max, .tot, .avg, .std | Statistics of the active periods, in microseconds (no `.tot` in CICFlowMeter) | Yes |
+| active.min, .max, .tot, .avg, .std | Statistics of the active periods, in microseconds (no `.tot` in CICFlowMeter, which also leaves out the last active period) | Yes |
 | idle.min, .max, .tot, .avg, .std | Statistics of the idle periods, in microseconds (no `.tot` in CICFlowMeter) | Yes |
 | fwd_init_window_size | TCP window of the first forward packet, as in the header (the window scale option is not applied) | Yes |
 | bwd_init_window_size | TCP window of the first backward packet, as in the header | Yes |

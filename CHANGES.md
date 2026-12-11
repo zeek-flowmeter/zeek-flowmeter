@@ -19,6 +19,11 @@
   no active period, as in CICFlowMeter. Affected: `active.*`, for
   connections with such a run.
 
+### Other changes
+
+- The README notes that CICFlowMeter leaves out each flow's last active
+  period, which FlowMeter counts.
+
 ## 1.1.0 (2026-12-08)
 
 Two columns are added at the end of `flowmeter.log`; the others are
