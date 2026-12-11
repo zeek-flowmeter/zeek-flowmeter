@@ -187,6 +187,7 @@ The tests use [btest](https://github.com/zeek/btest), which comes with Zeek, and
 
 ## Related work
 
+- FlowMeter started with the research in N. Känzig, R. Meier, L. Gambazzi, V. Lenders and L. Vanbever, "Machine Learning-based Detection of C&C Channels with a Focus on the Locked Shields Cyber Defense Exercise", 11th International Conference on Cyber Conflict (CyCon), 2019, [doi:10.23919/CYCON.2019.8756814](https://doi.org/10.23919/CYCON.2019.8756814).
 - [CICFlowMeter](https://github.com/ahlashkari/CICFlowMeter) is the Java tool FlowMeter started as a port of. The `flowmeter.log` table marks which features it has.
 - [Flow::Meter](https://github.com/ouspg/zeek-flowmeter-native), by Pekka Pietikäinen, computes the same features as a compiled Zeek plugin, with a profile that follows FlowMeter's definitions and a smaller overhead, for higher volumes. FlowMeter's output is compared with it.
 - [flowlint](https://github.com/ouspg/flowlint) audits a flow dataset from its feature table alone: which extractor wrote it, which capture and extractor faults affected it, and what was done to the file afterwards. It reads FlowMeter's output joined to `conn.log`.
