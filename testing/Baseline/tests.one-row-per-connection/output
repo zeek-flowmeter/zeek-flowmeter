@@ -9,9 +9,11 @@ icmp-short.pcap ok
 interleaved.pcap ok
 ip-length-zero.pcap ok
 ipv6-ext-headers.pcap ok
+late-last.pcap ok
 out-of-order.pcap ok
 same-host-icmp.pcap ok
 same-host.pcap ok
+stamped-ahead.pcap ok
 tcp-header-bad.pcap ok
 timing.pcap ok
 trailer.pcap ok
