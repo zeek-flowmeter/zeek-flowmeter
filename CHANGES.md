@@ -1,6 +1,10 @@
 # Changes
 
-## Unreleased
+## 1.1.1 (2026-12-11)
+
+The columns are unchanged. Their values change for the connections each fix
+below describes, so features computed with earlier versions differ from this
+version's for those connections.
 
 ### Fixes
 
@@ -14,6 +18,15 @@
   order. Affected, for those connections: `flow_duration`, `*_iat.*`,
   `active.*`, `idle.*`, `*_subflow_*`, the bulk columns and the per-second
   rates. (#11, Pekka Pietikäinen)
+- A run of packets between idle periods that all had the same timestamp
+  counted as an active period of 0. Like a single packet, such a run now has
+  no active period, as in CICFlowMeter. Affected: `active.*`, for
+  connections with such a run.
+
+### Other changes
+
+- The README notes that CICFlowMeter leaves out each flow's last active
+  period, which FlowMeter counts.
 
 ## 1.1.0 (2026-12-08)
 

@@ -558,13 +558,13 @@ event new_packet(c: connection, p: pkt_hdr) {
             ++s$subflows;
 
         # a gap longer than active_timeout is an idle period and ends the active
-        # period; the next shorter gap starts a new active period
+        # period, which counts if it lasted longer than 0; the next shorter gap
+        # starts a new active period
         if ( iat_flow > active_timeout ) {
             add_value(s$idle, iat_flow_us);
-            if ( s$in_active ) {
+            if ( s$in_active && s$active_now > 0.0 )
                 add_value(s$active, s$active_now);
-                s$in_active = F;
-            }
+            s$in_active = F;
             s$new_active_phase = T;
         }
         else if ( s$new_active_phase ) {
@@ -633,7 +633,8 @@ event connection_state_remove(c: connection) {
     end_bulk(fwd);
     end_bulk(bwd);
 
-    if ( s$in_active )
+    # the last active period, if it lasted longer than 0
+    if ( s$in_active && s$active_now > 0.0 )
         add_value(s$active, s$active_now);
 
     local payload_fwd = statistics(fwd$payload);

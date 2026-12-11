@@ -242,6 +242,17 @@ def timing():
     return r
 
 
+def active_zero():
+    """Two UDP connections, each with packets at 0 and 1 s and, after an idle period of
+    10 s, one packet (A) or two packets with the same timestamp (B). A run of packets
+    that lasts 0 has no active period: both have one active period, of 1 s."""
+    a, b = ("192.0.2.172", "192.0.2.173"), ("192.0.2.174", "192.0.2.175")
+    def pkt(cn, sp):
+        return Ether(src=MAC_C, dst=MAC_S) / IP(src=cn[0], dst=cn[1]) / UDP(sport=sp, dport=9000) / Raw(b"z" * 20)
+    return [(0, pkt(a, 40172)), (0, pkt(b, 40174)), (1000000, pkt(a, 40172)), (1000000, pkt(b, 40174)),
+            (11000000, pkt(a, 40172)), (11000000, pkt(b, 40174)), (11000000, pkt(b, 40174))]
+
+
 def ip_length_zero():
     """Segmentation offload: the client's three 1000-byte data segments have an IP
     length of 0, over IPv4 and over IPv6. FlowMeter takes the length from the capture.
@@ -322,6 +333,27 @@ def interleaved():
     return [(0, pkt(a, 40160)), (10000, pkt(b, 40162)), (5000, pkt(a, 40160)), (20000, pkt(a, 40160))]
 
 
+def late_last():
+    """Two UDP connections, in capture order: A at 0, B at 10 ms, A at 5 ms. A's last
+    packet is stamped earlier than B's, which came before it: A lasts 5 ms, as in
+    conn.log, with one gap of 5 ms."""
+    a, b = ("192.0.2.164", "192.0.2.165"), ("192.0.2.166", "192.0.2.167")
+    def pkt(cn, sp):
+        return Ether(src=MAC_C, dst=MAC_S) / IP(src=cn[0], dst=cn[1]) / UDP(sport=sp, dport=9000) / Raw(b"l" * 20)
+    return [(0, pkt(a, 40164)), (10000, pkt(b, 40166)), (5000, pkt(a, 40164))]
+
+
+def stamped_ahead():
+    """Two UDP connections, in capture order: X at 0 and 30 s, then Y at 20, 30 and
+    50 ms. X's second packet is stamped 30 s ahead of the packets after it, and Y
+    keeps its own times: it lasts 30 ms, with gaps of 10 and 20 ms."""
+    x, y = ("192.0.2.168", "192.0.2.169"), ("192.0.2.170", "192.0.2.171")
+    def pkt(cn, sp):
+        return Ether(src=MAC_C, dst=MAC_S) / IP(src=cn[0], dst=cn[1]) / UDP(sport=sp, dport=9000) / Raw(b"s" * 20)
+    return [(0, pkt(x, 40168)), (30000000, pkt(x, 40168)),
+            (20000, pkt(y, 40170)), (30000, pkt(y, 40170)), (50000, pkt(y, 40170))]
+
+
 def bad_checksum():
     """One data packet in each direction has an invalid TCP checksum. Without -C, Zeek
     rejects them and conn.log does not count them; FlowMeter does, and reports one
@@ -382,12 +414,15 @@ TRACES = {
     "truncated.pcap": (truncated, 96),
     "icmp-short.pcap": (icmp_short, 65535),
     "timing.pcap": (timing, 65535),
+    "active-zero.pcap": (active_zero, 65535),
     "ip-length-zero.pcap": (ip_length_zero, 65535),
     "trailer.pcap": (trailer, 96),
     "tcp-header-bad.pcap": (tcp_header_bad, 65535),
     "same-host-icmp.pcap": (same_host_icmp, 65535),
     "out-of-order.pcap": (out_of_order, 65535),
     "interleaved.pcap": (interleaved, 65535),
+    "late-last.pcap": (late_last, 65535),
+    "stamped-ahead.pcap": (stamped_ahead, 65535),
     "bad-checksum.pcap": (bad_checksum, 65535),
     "flip-retransmit.pcap": (flip_retransmit, 65535),
     "icmp-cut.pcap": (icmp_cut, 96),
