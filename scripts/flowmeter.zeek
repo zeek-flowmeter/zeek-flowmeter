@@ -408,7 +408,18 @@ event zeek_init() &priority=5 {
 
 # update the measures for each new packet
 event new_packet(c: connection, p: pkt_hdr) {
-    local now = network_time();
+    # The packet's own time. network_time() is the latest time of any packet so far,
+    # since Zeek never sets it back: a packet stamped earlier than one of another
+    # connection would take that connection's time. Within a connection, time still
+    # never goes back: a packet stamped earlier than the connection's last one
+    # takes that time, so gaps and durations are never negative.
+    # get_current_packet_ts() is 0 only when no packet is being processed, which does
+    # not happen in this event; network time stands in should that change.
+    local now = get_current_packet_ts();
+    if ( time_to_double(now) == 0.0 )
+        now = network_time();
+    if ( c?$flowmeter && now < c$flowmeter$last_time )
+        now = c$flowmeter$last_time;
 
     # the IP datagram's length, where its transport header starts, and its payload:
     # what follows the IP header and, for IPv6, its extension headers
@@ -629,8 +640,8 @@ event connection_state_remove(c: connection) {
     local payload_bwd = statistics(bwd$payload);
     local payload_flow = statistics(s$payload);
 
-    # the duration: from the first to the last packet, by network time, which never
-    # goes backwards; rates are 0 for connections of duration 0
+    # the duration: from the first to the last packet, by the packets' times, which
+    # never go backwards within a connection; rates are 0 for connections of duration 0
     local duration = s$last_time - s$first_time;
     local fwd_pkts_per_sec = 0.0;
     local bwd_pkts_per_sec = 0.0;

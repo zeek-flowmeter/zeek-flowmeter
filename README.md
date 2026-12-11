@@ -91,7 +91,7 @@ Both sizes come from the IP and transport headers, so they are right for packets
 
 ### Times
 
-Times come from Zeek's network time, which follows the packet timestamps but never goes backwards: a packet with an earlier timestamp than the one before it counts as arriving at the same time. `flow_duration` is the time from the first to the last packet, in seconds. It can differ from `conn.log`'s duration, which ends at the second FIN of a TCP connection and follows the raw timestamps. Inter-arrival times, active and idle periods are in microseconds; they come from double-precision timestamps, accurate to about 0.2 µs.
+Times come from the packet timestamps but never go backwards within a connection: a packet with an earlier timestamp than the connection's packet before it counts as arriving at the same time. `flow_duration` is the time from the first to the last packet, in seconds. It can differ from `conn.log`'s duration, which ends at the second FIN of a TCP connection and follows the raw timestamps. Inter-arrival times, active and idle periods are in microseconds; they come from double-precision timestamps, accurate to about 0.2 µs.
 
 ### Statistics
 

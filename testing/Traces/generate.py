@@ -299,8 +299,9 @@ def same_host_icmp():
 
 
 def out_of_order():
-    """UDP packets stamped 3.0, 3.1 and 2.0 s: the last one goes back in time. Zeek's
-    network time does not, so the flow lasts 0.1 s, with gaps of 0.1 s and 0."""
+    """UDP packets stamped 3.0, 3.1 and 2.0 s: the last one goes back in time. Time
+    does not go back within a connection, so the flow lasts 0.1 s, with gaps of 0.1 s
+    and 0."""
     c, s = "192.0.2.125", "192.0.2.126"
     r = []
     for usec, fwd in ((3000000, True), (3100000, False), (2000000, True)):
@@ -308,6 +309,17 @@ def out_of_order():
         sp, dp = (40125, 9000) if fwd else (9000, 40125)
         r.append((usec, Ether(src=MAC_C, dst=MAC_S) / IP(src=src, dst=dst) / UDP(sport=sp, dport=dp) / Raw(b"o" * 20)))
     return r
+
+
+def interleaved():
+    """Two UDP connections, in capture order: A at 0, B at 10 ms, A at 5 ms, A at 20 ms.
+    A's packets are in time order, but its second one is stamped earlier than B's,
+    so Zeek's network time is still 10 ms when it arrives. A's gaps are 5 ms and
+    15 ms (flow_iat.min 5000, flow_iat.max 15000 us); its flow lasts 20 ms."""
+    a, b = ("192.0.2.160", "192.0.2.161"), ("192.0.2.162", "192.0.2.163")
+    def pkt(cn, sp):
+        return Ether(src=MAC_C, dst=MAC_S) / IP(src=cn[0], dst=cn[1]) / UDP(sport=sp, dport=9000) / Raw(b"i" * 20)
+    return [(0, pkt(a, 40160)), (10000, pkt(b, 40162)), (5000, pkt(a, 40160)), (20000, pkt(a, 40160))]
 
 
 def bad_checksum():
@@ -375,6 +387,7 @@ TRACES = {
     "tcp-header-bad.pcap": (tcp_header_bad, 65535),
     "same-host-icmp.pcap": (same_host_icmp, 65535),
     "out-of-order.pcap": (out_of_order, 65535),
+    "interleaved.pcap": (interleaved, 65535),
     "bad-checksum.pcap": (bad_checksum, 65535),
     "flip-retransmit.pcap": (flip_retransmit, 65535),
     "icmp-cut.pcap": (icmp_cut, 96),

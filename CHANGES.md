@@ -1,5 +1,20 @@
 # Changes
 
+## Unreleased
+
+### Fixes
+
+- A packet was timed by Zeek's network time, which is the latest time of any
+  packet so far: Zeek never sets it back. A packet stamped earlier than a
+  packet of another connection that came before it in the capture took that
+  connection's time, although its own connection's packets were in time
+  order. It now takes its own timestamp. Within a connection, time still never
+  goes back, as before. This shows in captures merged from several links or
+  interfaces, where packets of different connections are slightly out of time
+  order. Affected, for those connections: `flow_duration`, `*_iat.*`,
+  `active.*`, `idle.*`, `*_subflow_*`, the bulk columns and the per-second
+  rates. (#11, Pekka Pietikäinen)
+
 ## 1.1.0 (2026-12-08)
 
 Two columns are added at the end of `flowmeter.log`; the others are
