@@ -23,6 +23,8 @@ conn.log: proto orig_h orig_p resp_h resp_p orig_pkts resp_pkts
 tcp	192.0.2.140	40140	192.0.2.141	9999	4	5
 proto	orig_h	orig_p	resp_h	resp_p	fwd_pkts_tot	bwd_pkts_tot	fwd_pkts_not_in_conn	bwd_pkts_not_in_conn
 tcp	192.0.2.140	40140	192.0.2.141	9999	4	5	0	0
+active-zero.pcap -C: 0 rows differ from conn.log
+active-zero.pcap checksums: 0 rows differ from conn.log
 bad-checksum.pcap -C: 0 rows differ from conn.log
 bad-checksum.pcap checksums: 0 rows differ from conn.log
 bulk.pcap -C: 0 rows differ from conn.log

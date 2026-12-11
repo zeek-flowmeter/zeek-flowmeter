@@ -242,6 +242,17 @@ def timing():
     return r
 
 
+def active_zero():
+    """Two UDP connections, each with packets at 0 and 1 s and, after an idle period of
+    10 s, one packet (A) or two packets with the same timestamp (B). A run of packets
+    that lasts 0 has no active period: both have one active period, of 1 s."""
+    a, b = ("192.0.2.172", "192.0.2.173"), ("192.0.2.174", "192.0.2.175")
+    def pkt(cn, sp):
+        return Ether(src=MAC_C, dst=MAC_S) / IP(src=cn[0], dst=cn[1]) / UDP(sport=sp, dport=9000) / Raw(b"z" * 20)
+    return [(0, pkt(a, 40172)), (0, pkt(b, 40174)), (1000000, pkt(a, 40172)), (1000000, pkt(b, 40174)),
+            (11000000, pkt(a, 40172)), (11000000, pkt(b, 40174)), (11000000, pkt(b, 40174))]
+
+
 def ip_length_zero():
     """Segmentation offload: the client's three 1000-byte data segments have an IP
     length of 0, over IPv4 and over IPv6. FlowMeter takes the length from the capture.
@@ -403,6 +414,7 @@ TRACES = {
     "truncated.pcap": (truncated, 96),
     "icmp-short.pcap": (icmp_short, 65535),
     "timing.pcap": (timing, 65535),
+    "active-zero.pcap": (active_zero, 65535),
     "ip-length-zero.pcap": (ip_length_zero, 65535),
     "trailer.pcap": (trailer, 96),
     "tcp-header-bad.pcap": (tcp_header_bad, 65535),

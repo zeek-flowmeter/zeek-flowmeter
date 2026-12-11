@@ -14,6 +14,10 @@
   order. Affected, for those connections: `flow_duration`, `*_iat.*`,
   `active.*`, `idle.*`, `*_subflow_*`, the bulk columns and the per-second
   rates. (#11, Pekka Pietikäinen)
+- A run of packets between idle periods that all had the same timestamp
+  counted as an active period of 0. Like a single packet, such a run now has
+  no active period, as in CICFlowMeter. Affected: `active.*`, for
+  connections with such a run.
 
 ## 1.1.0 (2026-12-08)
 

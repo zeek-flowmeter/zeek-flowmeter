@@ -107,7 +107,7 @@ A bulk transmission is a run of at least `bulk_min_length` data packets from one
 
 ### Active and idle periods
 
-A gap of more than `active_timeout` between two packets is an idle period. Each run of packets between idle periods is an active period, lasting from its first to its last packet; a run of a single packet has no active period. A connection without such gaps has one active period lasting its whole duration.
+A gap of more than `active_timeout` between two packets is an idle period. Each run of packets between idle periods is an active period, lasting from its first to its last packet; a run that lasts 0, as a single packet or packets with the same timestamp do, has no active period. A connection without such gaps has one active period lasting its whole duration.
 
 ## flowmeter.log
 
